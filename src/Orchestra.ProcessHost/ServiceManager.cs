@@ -21,6 +21,14 @@ public partial class ServiceManager : IAsyncDisposable
 	private CancellationTokenSource? _shutdownCts;
 	private bool _initialized;
 	private bool _stopped;
+	private CompanionApp[] _companions = [];
+
+	/// <summary>Read-only projection in declaration order, including optional services that could not start.</summary>
+	public CompanionApp[] GetCompanionApps() => Volatile.Read(ref _companions).Select(app =>
+	{
+		if (!_processes.TryGetValue(app.Id, out var process) || process.HasExited) return app;
+		return app with { State = process.State.ToString().ToLowerInvariant() };
+	}).ToArray();
 
 	/// <summary>
 	/// Maximum restart backoff delay in seconds.
@@ -54,6 +62,8 @@ public partial class ServiceManager : IAsyncDisposable
 		if (_initialized)
 			throw new InvalidOperationException("ServiceManager has already been initialized.");
 
+		var companions = entries.OfType<ProcessService>().Where(p => p.Ui is not null).Select(p => p.Ui!.Describe(p.Name)).ToArray();
+		Volatile.Write(ref _companions, companions);
 		_initialized = true;
 		_shutdownCts = new CancellationTokenSource();
 

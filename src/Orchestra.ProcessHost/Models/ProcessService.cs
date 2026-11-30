@@ -6,6 +6,9 @@ namespace Orchestra.ProcessHost;
 /// </summary>
 public class ProcessService : ServiceEntry
 {
+	/// <summary>Optional public dashboard to show alongside Orchestra. Independent of readiness checks.</summary>
+	public ServiceUi? Ui { get; init; }
+
 	/// <summary>
 	/// What to do when the process exits unexpectedly.
 	/// </summary>

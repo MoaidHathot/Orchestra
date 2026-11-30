@@ -145,6 +145,12 @@ internal static class PortalApp
 
 	private static void MapPortalEndpoints(WebApplication app)
 	{
+		app.MapGet("/api/portal/companions", (Orchestra.ProcessHost.ServiceManager manager, HttpResponse response) =>
+		{
+			response.Headers.CacheControl = "no-store";
+			return Results.Ok(manager.GetCompanionApps());
+		});
+
 		app.MapGet("/api/browse", ([AsParameters] BrowseRequest request) =>
 		{
 			var directory = request.Directory;

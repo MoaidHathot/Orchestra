@@ -77,6 +77,17 @@
               "$ref": "#/definitions/readinessCheck",
               "description": "Optional readiness check configuration."
             },
+            "ui": {
+              "type": "object",
+              "description": "Public companion dashboard shown alongside Orchestra. Restart the host after editing.",
+              "required": ["url"],
+              "additionalProperties": false,
+              "properties": {
+                "title": { "type": "string", "minLength": 1, "maxLength": 100, "description": "Tab label; defaults to the service name." },
+                "url": { "type": "string", "format": "uri", "pattern": "^https?://[^\\s?#@]+$", "description": "Browser-facing HTTP(S) URL, optionally with a path. No credentials, query or fragment." },
+                "openIn": { "type": "string", "enum": ["workspace", "external"], "default": "workspace" }
+              }
+            },
             "shutdownTimeoutSeconds": {
               "type": "integer",
               "minimum": 0,
