@@ -51,6 +51,7 @@
   </ItemGroup>
   <ItemGroup>
     <PortalSourceFiles Include="$(SpaRoot)src\**\*" />
+    <PortalSourceFiles Include="$(SpaRoot)public\**\*" />
     <PortalSourceFiles Include="$(SpaRoot)package.json" />
     <PortalSourceFiles Include="$(SpaRoot)package-lock.json" />
     <PortalSourceFiles Include="$(SpaRoot)tsconfig.json" />
