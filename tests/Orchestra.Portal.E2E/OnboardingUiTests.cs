@@ -153,7 +153,7 @@ public class OnboardingUiTests
 		finally { await DeleteDirectoryAsync(directory); }
 	}
 
-	private static async Task DeleteDirectoryAsync(string directory)
+	internal static async Task DeleteDirectoryAsync(string directory)
 	{
 		// WebApplicationFactory's in-process entrypoint can finish async app disposal just
 		// after its test host stops. Wait for those handles to close, with a bounded failure.

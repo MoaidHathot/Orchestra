@@ -303,6 +303,10 @@ The non-token SDK account-selection record lives in the user's local application
 there is no plaintext token fallback. `scripts/test-workiq-entra.ps1` exercises silent discovery
 and a real read-only retrieval through an isolated agent run (use `-Connect` for initial sign-in).
 
+For operator approval, a durable authentication audit, and failure notifications, see the
+[managed MCP authentication inbox](authentication-inbox.md). Declared Entra MCPs must now pass
+tool discovery before a Prompt agent starts, even when the approval inbox is not enabled.
+
 ### Copilot MCP-startup timeout
 
 A Copilot session's `create`/`resume` call spawns the step's inline `type: local` MCP stdio
@@ -337,7 +341,7 @@ worker). Omit the key to use the built-in default (120s — generous enough to a
 | `ORCHESTRA_ENABLE_SCHEDULER` | `false` runs an API-only host that never fires triggers. |
 | `ORCHESTRA_URL` | Server URL used by CLI client commands. |
 | `ORCHESTRA_COPILOT_CLI_PATH` | Use a pre-installed Copilot CLI instead of the managed download. |
-| `ORCHESTRA_COPILOT_NPM_REGISTRY` | npm registry mirror for the Copilot CLI download (the only one tried when set; also honoured by the build). When unset, the registry from `~/.npmrc` / `npm_config_registry` is tried before `registry.npmjs.org`. |
+| `ORCHESTRA_COPILOT_NPM_REGISTRY` | npm registry mirror for the standalone CLI (the only one tried when set; source builds defer the download to first run). When unset, the registry from `~/.npmrc` / `npm_config_registry` is tried before `registry.npmjs.org`. |
 | `ORCHESTRA_OPENCODE_PATH` | Path to the `opencode` binary when it is not on `PATH`. |
 | `ASPNETCORE_URLS` / `DOTNET_URLS` | Standard ASP.NET bindings; both take precedence over `orchestra.json`'s `urls`. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_PROTOCOL` / `OTEL_SERVICE_NAME` | Standard OpenTelemetry variables; turn on OTLP export when `orchestra.json` has no `telemetry` block (see below). |

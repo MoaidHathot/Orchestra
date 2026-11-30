@@ -6,7 +6,7 @@ namespace Orchestra.Copilot;
 
 /// <summary>
 /// Wraps an <see cref="IEngineTool"/> as an <see cref="AIFunction"/> for use
-/// with the Copilot SDK's <see cref="GitHub.Copilot.SessionConfig.Tools"/>.
+/// with the Copilot SDK's <see cref="Microsoft.Copilot.SessionToolOptions.Definitions"/>.
 /// </summary>
 internal sealed class EngineToolAIFunction : AIFunction
 {

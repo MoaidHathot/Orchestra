@@ -1,6 +1,6 @@
 using System.Threading.Channels;
 using FluentAssertions;
-using GitHub.Copilot;
+using Microsoft.Copilot;
 using Orchestra.Engine;
 
 namespace Orchestra.Copilot.Tests;

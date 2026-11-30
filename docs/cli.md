@@ -290,7 +290,7 @@ Run `orchestra config show` to see which file is actually in effect, where it ca
 | `ORCHESTRA_DATA_PATH` | Data path for run history / registry. |
 | `ORCHESTRA_ORCHESTRATIONS_PATH` | Workspace directory scanned for orchestrations. |
 | `ORCHESTRA_COPILOT_CLI_PATH` | Use a pre-installed Copilot CLI instead of the managed download. |
-| `ORCHESTRA_COPILOT_NPM_REGISTRY` | npm registry mirror for the Copilot CLI download (the only one tried when set; also honoured by the build). When unset, the registry from `~/.npmrc` / `npm_config_registry` is tried before `registry.npmjs.org`. |
+| `ORCHESTRA_COPILOT_NPM_REGISTRY` | npm registry mirror for the standalone CLI (the only one tried when set; source builds defer the download to first run). When unset, the registry from `~/.npmrc` / `npm_config_registry` is tried before `registry.npmjs.org`. |
 | `ORCHESTRA_OPENCODE_PATH` | Path to the `opencode` binary when it is not on PATH. |
 
 ---

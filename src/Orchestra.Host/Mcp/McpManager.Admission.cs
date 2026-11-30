@@ -1,0 +1,116 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Orchestra.Engine;
+
+namespace Orchestra.Host.Mcp;
+
+public partial class McpManager
+{
+	private const string LeaseHeader = "X-Orchestra-Mcp-Lease";
+	private readonly ConcurrentDictionary<string, InboxAccess> _leases = new(StringComparer.Ordinal);
+	private readonly ConcurrentDictionary<string, string> _backendAccounts = new(StringComparer.OrdinalIgnoreCase);
+	private Engine.Mcp Definition(Engine.Mcp requested) => _globalMcpList.FirstOrDefault(g => g.Name.Equals(requested.Name, StringComparison.OrdinalIgnoreCase)) ?? requested;
+	public bool RequiresToolIsolation(IReadOnlyList<Engine.Mcp> requested) => requested.Any(m => Definition(m) is RemoteMcp { Auth.ApprovalInbox: true });
+
+	public async Task<McpStepLease?> AdmitAsync(McpStepRequester requester, IReadOnlyList<Engine.Mcp> requested, CancellationToken token)
+	{
+		var definitions = requested.DistinctBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
+			.Select(Definition).ToArray();
+		if (!definitions.OfType<RemoteMcp>().Any(m => m.Auth is not null)) return null;
+		var isolated = definitions.OfType<RemoteMcp>().Any(m => m.Auth?.ApprovalInbox == true);
+		var counts = new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase);
+		var tools = new List<string>();
+		var tickets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+		var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+		try
+		{
+			foreach (var server in definitions)
+			{
+				if (!isolated && server is not RemoteMcp { Auth: not null }) continue;
+				if (!_globalMcpNames.Contains(server.Name)) throw new McpAdmissionException($"MCP '{server.Name}' must be a registered host connection for this step.");
+				string[] names;
+				if (server is RemoteMcp { Auth.ApprovalInbox: true } reviewed)
+				{
+					if (_inbox is null) throw new McpAdmissionException("The authentication inbox is unavailable on this host.");
+					var admission = await _inbox.AuthorizeAsync(requester, reviewed, ct => DiscoverRequiredAsync(server.Name, ct), lifetime.Token,
+						account => _backendAccounts.GetOrAdd(server.Name, account) == account);
+					names = admission.Tools;
+					var ticket = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+					_leases[ticket] = admission;
+					tickets.Add(server.Name, ticket);
+				}
+				else names = await DiscoverRequiredAsync(server.Name, token);
+				counts.Add(server.Name, names.Length);
+				tools.AddRange(names.Select(n => $"mcp:{server.Name}-{n}"));
+			}
+			return new McpStepLease(counts, isolated ? [.. tools] : null, route =>
+			{
+				if (!tickets.TryGetValue(route.Name, out var ticket)) return route;
+				if (route is not RemoteMcp remote || !string.Equals(remote.Endpoint, $"{_proxyBaseUrl}/{_leases[ticket].Request.Server}", StringComparison.OrdinalIgnoreCase))
+					throw new McpAdmissionException("Cannot bind an admission to a foreign MCP endpoint.");
+				return new RemoteMcp { Name = remote.Name, Type = McpType.Remote, Endpoint = remote.Endpoint,
+					Headers = new(remote.Headers) { [LeaseHeader] = ticket }, Timeout = remote.Timeout };
+			}, Release, () => tickets.Values.Select(t => _leases.GetValueOrDefault(t)?.Failure).FirstOrDefault(f => f is not null));
+		}
+		catch { Release(); throw; }
+		void Release() { foreach (var t in tickets.Values) _leases.TryRemove(t, out _); lifetime.Cancel(); lifetime.Dispose(); }
+	}
+
+	private async Task<string[]> DiscoverRequiredAsync(string name, CancellationToken token)
+	{
+		// One bounded retry for transport / discovery, never for a credential rejection. No agent is started on unknown.
+		for (var attempt = 0; ; attempt++)
+		{
+			using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+			deadline.CancelAfter(ToolProbeTimeout);
+			try
+			{
+				var names = await ListAdmissionToolsAsync(name, deadline.Token).WaitAsync(deadline.Token);
+				if (names.Length == 0) throw new McpAdmissionException($"Required MCP '{name}' returned no tools.");
+				return names;
+			}
+			catch (Exception) when (token.IsCancellationRequested) { token.ThrowIfCancellationRequested(); throw; }
+			catch (Exception ex) when (AuthFailure.IsIdentityFailure(ex)) { throw AuthFailure.From(ex); }
+			catch (Exception ex) when (attempt == 0 && ex is not McpAdmissionException) { }
+			catch (Exception ex) when (ex is not McpAdmissionException) { throw new McpAdmissionException($"Tool discovery for required MCP '{name}' failed after two attempts. No agent was started."); }
+		}
+	}
+
+	protected virtual async Task<string[]> ListAdmissionToolsAsync(string name, CancellationToken token)
+	{
+		var proxy = TryGetPerServerProxyRegistrar()?.GetProxy(name) ?? throw new InvalidOperationException("MCP proxy unavailable.");
+		var list = await proxy.ListToolsAsync(token);
+		return list.Tools.Select(t => t.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+	}
+	internal Task<string[]> ListForOperatorAsync(string name, CancellationToken token) => DiscoverRequiredAsync(name, token);
+
+	private void GuardReviewedRoutes(WebApplication app, Engine.Mcp[] servers)
+	{
+		var reviewed = servers.OfType<RemoteMcp>().Where(s => s.Auth?.ApprovalInbox == true).ToDictionary(s => s.Name, StringComparer.OrdinalIgnoreCase);
+		if (reviewed.Count == 0) return;
+		// Only named MCP transports are exposed in this mode. Aggregate / REST aliases must not sidestep admission.
+		var routes = servers.ToDictionary(s => $"/mcp/{s.Name}", s => s.Name, StringComparer.OrdinalIgnoreCase);
+		app.Use(async (http, next) =>
+		{
+			if (!routes.TryGetValue(http.Request.Path.Value ?? "", out var name))
+			{
+				// Preserve SDK REST subroutes on unreviewed connections. Do not mount alternate routes to reviewed credentials.
+				if (routes.Any(r => !reviewed.ContainsKey(r.Value) && http.Request.Path.StartsWithSegments(r.Key, StringComparison.OrdinalIgnoreCase)))
+				{ await next(); return; }
+				http.Response.StatusCode = 404; return;
+			}
+			if (reviewed.TryGetValue(name, out var server))
+			{
+				var key = http.Request.Headers[LeaseHeader].ToString();
+				if (_inbox is null || !_leases.TryGetValue(key, out var lease) || lease.Request.Server != name || !_inbox.IsValid(lease, server))
+				{ http.Response.StatusCode = StatusCodes.Status403Forbidden; return; }
+				http.Request.Headers.Remove(LeaseHeader);
+				using var scope = _inbox.Enter(lease);
+				await next(); return;
+			}
+			await next();
+		});
+	}
+}

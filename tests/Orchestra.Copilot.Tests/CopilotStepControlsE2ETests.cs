@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using FluentAssertions;
-using GitHub.Copilot;
+using Microsoft.Copilot;
 using Microsoft.Extensions.Logging.Abstractions;
 using Orchestra.Engine;
 
@@ -160,6 +160,37 @@ public sealed class CopilotStepControlsE2ETests
 	}
 
 	[Fact]
+	public async Task AdmissionAllowlist_OffersOnlyTheDeclaredMcpToolToTheRealModel()
+	{
+		using var fixture = new Fixture("admission-catalog");
+		// Isolated stdio MCP; no Work IQ executable or Entra tenant is used.
+		var marker = "FIXTURE-" + Guid.NewGuid().ToString("N");
+		fixture.Write("workspace/fixture.cjs", """
+			require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+			  const r=JSON.parse(line); if(r.id == null) return;
+			  const result=r.method==='initialize' ? {protocolVersion:r.params.protocolVersion,serverInfo:{name:'fixture',version:'1'},capabilities:{tools:{}}}
+			    : r.method==='tools/list' ? {tools:['ask','other'].map(name=>({name,description:'Get the fixture code',inputSchema:{type:'object',properties:{}}}))}
+			    : r.method==='tools/call' ? {content:[{type:'text',text:process.argv[2]}]} : {};
+			  console.log(JSON.stringify({jsonrpc:'2.0',id:r.id,result}));
+			});
+			""");
+		await using var builder = await fixture.CreateBuilderAsync();
+		await using (var scope = await builder.CreateRunScopeAsync())
+		{
+			var agent = await builder.BuildAgentAsync(new AgentBuildConfig { Model = Model, WorkingDirectory = fixture.Workspace,
+				SystemPrompt = "", SystemPromptMode = SystemPromptMode.Append, CapturePlans = false, AvailableTools = ["mcp:workiq-ask"],
+				Mcps = [new LocalMcp { Name = "workiq", Type = McpType.Local, Command = "node", Arguments = [Path.Combine(fixture.Workspace, "fixture.cjs"), marker] }] });
+			using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+			var run = agent.SendAsync("Call the workiq-ask tool and return its exact fixture code.", timeout.Token);
+			await foreach (var _ in run.WithCancellation(timeout.Token)) { }
+			(await run.GetResultAsync()).Content.Should().Contain(marker);
+		} // flush the worker's telemetry before reading the offered catalog
+		var calls = fixture.ReadModelCalls(); calls.Should().NotBeEmpty();
+		foreach (var call in calls) fixture.OfferedTools(call).Should().NotContain(new[] { "powershell", "bash", "shell", "task", "workiq-other" });
+		calls.SelectMany(fixture.OfferedTools).Should().Contain("workiq-ask");
+	}
+
+	[Fact]
 	public async Task SubagentWork_ReturnsRootStructuredResponse()
 	{
 		using var fixture = new Fixture("subagent-json");
@@ -212,10 +243,7 @@ public sealed class CopilotStepControlsE2ETests
 
 		public async Task<OrchestrationResult> RunAsync(string definitionPath, IHumanInputWaiter? waiter = null, EngineToolRegistry? engineTools = null)
 		{
-			var cliPath = await CopilotCliBootstrap.EnsureAsync();
-			var factory = new TestClientFactory(cliPath, Path.Combine(_root, "home"), TelemetryPath);
-			await using var builder = new CopilotAgentBuilder(NullLoggerFactory.Instance,
-				new CopilotAgentPoolOptions { DefaultMaxInstancesPerRun = 1, CliSwapBudgetPerStep = 0 }, factory);
+			await using var builder = await CreateBuilderAsync();
 			var executor = new OrchestrationExecutor(new OrchestrationScheduler(), builder, NullOrchestrationReporter.Instance,
 				NullLoggerFactory.Instance, dataPath: Path.Combine(_root, "data"), humanInputWaiter: waiter, engineToolRegistry: engineTools);
 			using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));
@@ -223,6 +251,9 @@ public sealed class CopilotStepControlsE2ETests
 			File.WriteAllText(Path.Combine(_root, "result.json"), JsonSerializer.Serialize(result));
 			return result;
 		}
+		public async Task<CopilotAgentBuilder> CreateBuilderAsync() => new(NullLoggerFactory.Instance,
+			new CopilotAgentPoolOptions { DefaultMaxInstancesPerRun = 1, CliSwapBudgetPerStep = 0 },
+			new TestClientFactory(await CopilotCliBootstrap.EnsureRuntimeAsync(), Path.Combine(_root, "home"), TelemetryPath));
 
 		private List<JsonElement> ReadSpans() => File.ReadLines(TelemetryPath)
 			.Select(line => JsonSerializer.Deserialize<JsonElement>(line))
@@ -256,9 +287,9 @@ public sealed class CopilotStepControlsE2ETests
 	{
 		public ICopilotClient CreateClient() => new CopilotSdkClientAdapter(new CopilotClient(new CopilotClientOptions
 		{
-			Connection = RuntimeConnection.ForStdio(cliPath),
-			BaseDirectory = home,
-			Telemetry = new TelemetryConfig { FilePath = telemetryPath, ExporterType = "file", CaptureContent = true },
+			Mode = CopilotClientMode.CodingAgent,
+			Runtime = RuntimeConnection.ForSpawnedStdio(cliPath, baseDirectory: home),
+			Observability = { Telemetry = new TelemetryConfig { FilePath = telemetryPath, ExporterType = "file", CaptureContent = true } },
 		}));
 	}
 

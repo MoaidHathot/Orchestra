@@ -165,9 +165,11 @@ To use a Copilot CLI you already have, set `ORCHESTRA_COPILOT_CLI_PATH`. The dow
 follows npm's configuration on the machine: a registry set in `~/.npmrc` (`@github:registry` or
 `registry`) or in `npm_config_registry` is tried before `registry.npmjs.org`, so a corporate
 mirror that already works for `npm install` works here too. To force a specific mirror, set
-`ORCHESTRA_COPILOT_NPM_REGISTRY`; it is then the only registry tried, and building from source
-honours it as well. When every registry fails, the error lists each URL with its reason and
-both overrides.
+`ORCHESTRA_COPILOT_NPM_REGISTRY`; it is then the only registry tried. Source builds with this
+override defer the download to first run. Otherwise the SDK can bundle a headless runtime from
+GitHub Releases (`CopilotCliReleaseBaseUrl` selects a release mirror). That runtime can run
+sessions; `orchestra login` still uses the standalone CLI. When every npm registry fails, the
+error lists each URL with its reason and both runtime overrides.
 
 ## Signing in
 

@@ -1,5 +1,5 @@
 using System.Threading.Channels;
-using GitHub.Copilot;
+using Microsoft.Copilot;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Orchestra.Engine;
@@ -42,6 +42,7 @@ public partial class CopilotAgent : IAgent
 	/// Forwarded to DefaultAgentConfig.ExcludedTools in BuildSessionConfig.
 	/// </summary>
 	private readonly string[] _excludedTools;
+	private readonly string[]? _availableTools;
 	private readonly CopilotAgentSwapOptions _swapOptions;
 	private readonly ILogger<CopilotAgent> _logger;
 	private readonly ILoggerFactory _loggerFactory;
@@ -157,7 +158,8 @@ public partial class CopilotAgent : IAgent
 			bool enableOnDemandInstructionDiscovery = false,
 			System.Text.Json.JsonElement? responseSchema = null,
 			AgentExecutionPolicy? executionPolicy = null,
-			bool capturePlans = true)
+			bool capturePlans = true,
+			string[]? availableTools = null)
 	{
 		_clientPool = clientPool;
 		_model = model;
@@ -185,6 +187,7 @@ public partial class CopilotAgent : IAgent
 		executionPolicy?.Validate();
 		_executionPolicy = executionPolicy;
 		_capturePlans = capturePlans;
+		_availableTools = availableTools;
 		_infiniteSessionConfig = infiniteSessionConfig;
 		_attachments = attachments;
 		// SDK 1.0.0 PR #1098: forwarded to DefaultAgentConfig.ExcludedTools in
@@ -318,8 +321,8 @@ public partial class CopilotAgent : IAgent
 				&& priorSessionId is not null
 				&& _swapOptions.ResumeOnSwapEnabled;
 
-			// SDK 1.0.0: construct the handler + completion source BEFORE the config so we
-			// can wire the handler in via SessionConfig.OnEvent. The old pattern called
+			// Construct the handler + completion source BEFORE the config so we
+			// can wire the handler in via Events.OnEvent. The old pattern called
 			// session.On(handler.HandleEvent) right after CreateSessionAsync returned, which
 			// left a tiny window where events emitted by the runtime between session
 			// materialisation and our subscription were dropped. With OnEvent set at config
@@ -364,7 +367,7 @@ public partial class CopilotAgent : IAgent
 			{
 				if (isResumeAttempt)
 				{
-					var resumeConfig = BuildResumeSessionConfig(attemptSessionConfig, HandleEvent);
+					var resumeConfig = BuildResumeSessionConfig(attemptSessionConfig);
 					session = await client.ResumeSessionAsync(priorSessionId!, resumeConfig, createToken)
 						.ConfigureAwait(false);
 				}
@@ -510,7 +513,7 @@ public partial class CopilotAgent : IAgent
 				await session.ApplySandboxAsync(_sandboxPolicy, cancellationToken).ConfigureAwait(false);
 			}
 
-			// SDK 1.0.0: handler is already wired through SessionConfig.OnEvent (set when
+			// The handler is already wired through Events.OnEvent (set when
 			// the config was built above), so there is no session.On(...) call here. The
 			// runtime is already invoking handler.HandleEvent for every event it emits.
 
@@ -831,125 +834,76 @@ public partial class CopilotAgent : IAgent
 	}
 
 	/// <summary>
-	/// Builds a <see cref="ResumeSessionConfig"/> from the same source data as a normal
-	/// <see cref="SessionConfig"/>, with the fields the SDK actually accepts on resume
-	/// (model, MCPs, sub-agents, tools, hooks). The SDK requires <c>OnPermissionRequest</c>
-	/// on resume or it throws <see cref="ArgumentException"/>; we set it unconditionally
-	/// from <see cref="PermissionHandler.ApproveAll"/> mirroring the create path.
+	/// Re-supplies the step's configuration on a fresh CLI worker, including permission
+	/// and interaction handlers, tool exclusions, and discovery settings. Register the
+	/// event handler before the resume RPC so early replay events are not lost.
 	/// </summary>
-	/// <param name="baseConfig">The create-time config whose carry-over fields we mirror.</param>
-	/// <param name="onEvent">
-	/// Optional event handler registered at config time via SDK 1.0.0's
-	/// <see cref="SessionConfigBase.OnEvent"/>. When supplied, the SDK invokes the handler
-	/// for every event the resumed session emits — including events that fire before our
-	/// call to <see cref="CopilotSession.SendAsync(MessageOptions, CancellationToken)"/>
-	/// returns. This is what closes the small subscribe-after-create race window the old
-	/// <c>session.On(...)</c> pattern left open.
-	/// </param>
-	internal ResumeSessionConfig BuildResumeSessionConfig(SessionConfig baseConfig, Action<SessionEvent>? onEvent = null)
+	internal ResumeSessionOptions BuildResumeSessionConfig(CreateSessionOptions baseConfig)
 	{
-		var config = new ResumeSessionConfig
+		return new ResumeSessionOptions
 		{
-			// SDK 1.0.0 introduces ClientName as a stable identifier the runtime / telemetry
-			// pipeline can use to partition events by host. We pin it to "orchestra" so
-			// downstream observers (SDK-internal logs, OpenTelemetry traces, CLI-side
-			// process accounting) can correlate sessions back to this orchestrator.
-			ClientName = "orchestra",
+			ClientName = baseConfig.ClientName,
 			Model = baseConfig.Model,
-			Streaming = true,
-			OnPermissionRequest = baseConfig.OnPermissionRequest,
-			ReasoningEffort = baseConfig.ReasoningEffort,
-			// SDK 1.0.1: carry the reasoning-summary / context-tier / token knobs across a
-			// CLI swap+resume so the resumed session keeps the original per-step tuning.
-			ReasoningSummary = baseConfig.ReasoningSummary,
-			ContextTier = baseConfig.ContextTier,
-			GitHubToken = baseConfig.GitHubToken,
+			Inference = baseConfig.Inference,
+			Permissions = baseConfig.Permissions,
+			GitHub = baseConfig.GitHub,
 			SystemMessage = baseConfig.SystemMessage,
-			McpServers = baseConfig.McpServers,
-			CustomAgents = baseConfig.CustomAgents,
-			// SDK 1.0.0 PR #1098: carry the main-agent excluded-tools list across resume
-			// so a swap-and-resume cycle preserves the exclusion policy. Without this,
-			// the resumed session would silently re-enable the excluded tools — a
-			// security-relevant regression.
-			DefaultAgent = baseConfig.DefaultAgent,
+			Mcp = baseConfig.Mcp,
+			Agents = baseConfig.Agents,
 			Tools = baseConfig.Tools,
-			SkillDirectories = baseConfig.SkillDirectories,
-			// SDK 1.0.0 added InstructionDirectories — carry it across resume so the agent
-			// has the same auxiliary-instructions surface after a swap as the original create.
-			InstructionDirectories = baseConfig.InstructionDirectories,
+			Skills = baseConfig.Skills,
+			Instructions = { Directories = baseConfig.Instructions.Directories, OnDemandDiscovery = baseConfig.Instructions.OnDemandDiscovery },
 			EnableConfigDiscovery = baseConfig.EnableConfigDiscovery,
-			EnableOnDemandInstructionDiscovery = baseConfig.EnableOnDemandInstructionDiscovery,
-			EnableSkills = true,
-			EnableSessionStore = false,
-			Memory = new MemoryConfiguration { Enabled = false },
-			InfiniteSessions = baseConfig.InfiniteSessions,
+			State = baseConfig.State,
 			Hooks = baseConfig.Hooks,
 			WorkingDirectory = baseConfig.WorkingDirectory,
-			// Carry the opt-in HITL handlers across a CLI swap+resume so plan/elicitation
-			// gating still routes to the operator on the resumed session.
-			OnElicitationRequest = baseConfig.OnElicitationRequest,
-			OnUserInputRequest = baseConfig.OnUserInputRequest,
-			OnExitPlanModeRequest = baseConfig.OnExitPlanModeRequest,
-			// SDK 1.0.0 lets us register the event handler at config-time via OnEvent
-			// rather than calling session.On(...) after CreateSessionAsync/ResumeSessionAsync
-			// returns. Closing the window also matters on resume because the runtime starts
-			// replaying historical events the moment the resumed session is materialised.
-			OnEvent = onEvent,
+			Interaction = baseConfig.Interaction,
+			Events = baseConfig.Events,
 		};
-		return config;
 	}
 
-	internal SessionConfig BuildSessionConfig(Action<SessionEvent>? onEvent = null, CancellationToken cancellationToken = default)
+	internal CreateSessionOptions BuildSessionConfig(Action<SessionEvent>? onEvent = null, CancellationToken cancellationToken = default)
 	{
-		var config = new SessionConfig
+		var config = new CreateSessionOptions
 		{
-			// SDK 1.0.0 introduces ClientName — pin to "orchestra" so the runtime / telemetry
-			// pipeline can partition events by host (see BuildResumeSessionConfig for the
-			// full rationale).
 			ClientName = "orchestra",
 			Model = _model,
-			Streaming = true,
-			OnPermissionRequest = BuildPermissionHandler(cancellationToken),
+			Events = { Streaming = true, OnEvent = onEvent },
+			Permissions = { OnRequest = BuildPermissionHandler(cancellationToken) },
 			EnableConfigDiscovery = _enableConfigDiscovery,
-			EnableOnDemandInstructionDiscovery = _enableOnDemandInstructionDiscovery,
+			Instructions = { OnDemandDiscovery = _enableOnDemandInstructionDiscovery },
 			// Disabling ambient discovery must not disable explicitly registered or
 			// runtime-built-in skills. The runtime otherwise derives this from discovery.
-			EnableSkills = true,
+			Skills = { Enabled = true },
 			// Runs use explicit inputs/artifacts (and opt-in MCP tools) for cross-run
 			// context. Copilot's persistent recall is deliberately disabled.
-			EnableSessionStore = false,
-			Memory = new MemoryConfiguration { Enabled = false },
-			// SDK 1.0.0 lets us register the event handler at config-time via OnEvent
-			// rather than calling session.On(...) after CreateSessionAsync returns. The
-			// post-create subscription window had a tiny race where events fired between
-			// the SDK creating the session and our subscription would be dropped (in
-			// particular the very first SessionStartEvent could slip through on cold
-			// CLI workers). Setting OnEvent eliminates that gap.
-			OnEvent = onEvent,
+			State = { EnableCrossSessionStore = false, Memory = new MemoryConfiguration { Enabled = false } },
 		};
+
+		if (_availableTools is not null)
+			config.Tools.AvailableTools = [.. _availableTools];
 
 		if (_reasoningLevel is not null)
 		{
-			config.ReasoningEffort = _reasoningLevel.Value.ToString().ToLowerInvariant();
+			config.Inference.ReasoningEffort = _reasoningLevel.Value.ToString().ToLowerInvariant();
 		}
 
-		// SDK 1.0.1: reasoning-summary verbosity + context-window tier are per-session knobs
-		// on SessionConfigBase. Map Orchestra's engine-neutral enums onto the SDK value types.
+		// Map Orchestra's engine-neutral tuning options onto the SDK's inference settings.
 		if (_reasoningSummary is not null)
 		{
-			config.ReasoningSummary = _reasoningSummary.Value switch
+			config.Inference.ReasoningSummary = _reasoningSummary.Value switch
 			{
-				Engine.ReasoningSummaryLevel.None => GitHub.Copilot.ReasoningSummary.None,
-				Engine.ReasoningSummaryLevel.Concise => GitHub.Copilot.ReasoningSummary.Concise,
-				_ => GitHub.Copilot.ReasoningSummary.Detailed,
+				Engine.ReasoningSummaryLevel.None => Microsoft.Copilot.ReasoningSummary.None,
+				Engine.ReasoningSummaryLevel.Concise => Microsoft.Copilot.ReasoningSummary.Concise,
+				_ => Microsoft.Copilot.ReasoningSummary.Detailed,
 			};
 		}
 
 		if (_contextTier is not null)
 		{
-			config.ContextTier = _contextTier.Value == Engine.ContextTier.LongContext
-				? GitHub.Copilot.ContextTier.LongContext
-				: GitHub.Copilot.ContextTier.Default;
+			config.Inference.ContextTier = _contextTier.Value == Engine.ContextTier.LongContext
+				? Microsoft.Copilot.ContextTier.LongContext
+				: Microsoft.Copilot.ContextTier.Default;
 		}
 
 		// Per-step working directory for the agent's shell/file tools + config discovery.
@@ -961,7 +915,7 @@ public partial class CopilotAgent : IAgent
 		// Per-step GitHub token override (host-level default is applied at the client layer).
 		if (!string.IsNullOrWhiteSpace(_gitHubToken))
 		{
-			config.GitHubToken = _gitHubToken;
+			config.GitHub.Token = _gitHubToken;
 		}
 
 		// Configure system message with Append, Replace, or Customize mode
@@ -1010,59 +964,59 @@ public partial class CopilotAgent : IAgent
 
 		if (_mcps.Length > 0)
 		{
-			config.McpServers = BuildMcpServers();
+			config.Mcp.Servers = BuildMcpServers();
 		}
 
 		if (_subagents.Length > 0)
 		{
-			config.CustomAgents = BuildCustomAgents();
+			config.Agents.Definitions = BuildCustomAgents();
 		}
 
 		// Register engine tools as custom AIFunction instances
 		if (_engineTools.Count > 0 && _engineToolContext is not null)
 		{
-			config.Tools = BuildEngineTools();
+			config.Tools.Definitions = BuildEngineTools();
 		}
 
 		if (_skillDirectories.Length > 0)
 		{
-			config.SkillDirectories = [.. _skillDirectories];
+			config.Skills.Directories = [.. _skillDirectories];
 		}
 
 		// Configure infinite sessions
 		if (_infiniteSessionConfig is not null)
 		{
-			config.InfiniteSessions = new GitHub.Copilot.InfiniteSessionConfig();
+			config.State.InfiniteSessions = new Microsoft.Copilot.InfiniteSessionConfig();
 
 			if (_infiniteSessionConfig.Enabled.HasValue)
-				config.InfiniteSessions.Enabled = _infiniteSessionConfig.Enabled.Value;
+				config.State.InfiniteSessions.Enabled = _infiniteSessionConfig.Enabled.Value;
 
 			if (_infiniteSessionConfig.BackgroundCompactionThreshold.HasValue)
-				config.InfiniteSessions.BackgroundCompactionThreshold = _infiniteSessionConfig.BackgroundCompactionThreshold.Value;
+				config.State.InfiniteSessions.BackgroundCompactionThreshold = _infiniteSessionConfig.BackgroundCompactionThreshold.Value;
 
 			if (_infiniteSessionConfig.BufferExhaustionThreshold.HasValue)
-				config.InfiniteSessions.BufferExhaustionThreshold = _infiniteSessionConfig.BufferExhaustionThreshold.Value;
+				config.State.InfiniteSessions.BufferExhaustionThreshold = _infiniteSessionConfig.BufferExhaustionThreshold.Value;
 		}
 
 		// Explicit instruction directories take precedence, including an explicit [].
 		// Omission retains the legacy skill-directory fallback for existing workflows.
 		if (_instructionDirectories is not null)
-			config.InstructionDirectories = [.. _instructionDirectories];
+			config.Instructions.Directories = [.. _instructionDirectories];
 		else if (_skillDirectories.Length > 0)
-			config.InstructionDirectories = [.. _skillDirectories];
+			config.Instructions.Directories = [.. _skillDirectories];
 
 		// Configure session hooks for structured audit logging
-		config.Hooks = BuildSessionHooks();
+		config.Hooks.Handlers = BuildSessionHooks();
 
 		// SDK 1.0.0 PR #1098: forward the main-agent tool-exclusion list. Sub-agents
 		// are NOT affected here — they get their own Subagent.Tools filter via
 		// CustomAgentConfig.Tools in BuildCustomAgents. The DefaultAgentConfig is
 		// only set when there is at least one excluded tool, so the typical "no
-		// exclusions" path leaves config.DefaultAgent null and the SDK uses its
+		// exclusions" path leaves config.Agents.Default null and the SDK uses its
 		// full built-in catalog.
 		if (_excludedTools.Length > 0)
 		{
-			config.DefaultAgent = new DefaultAgentConfig
+			config.Agents.Default = new DefaultAgentConfig
 			{
 				ExcludedTools = [.. _excludedTools],
 			};
@@ -1077,15 +1031,15 @@ public partial class CopilotAgent : IAgent
 		{
 			// The SDK's default ask_user variant needs this callback; registering only
 			// OnElicitationRequest does not enable the native question tool.
-			config.OnUserInputRequest = (request, invocation) => HandleUserInputAsync(request, cancellationToken);
-			config.OnElicitationRequest = ctx => HandleElicitationAsync(ctx, cancellationToken);
-			config.OnExitPlanModeRequest = (req, invocation) => HandleExitPlanModeAsync(req, invocation, cancellationToken);
+			config.Interaction.OnUserInputRequest = (request, invocation) => HandleUserInputAsync(request, cancellationToken);
+			config.Interaction.OnElicitationRequest = ctx => HandleElicitationAsync(ctx, cancellationToken);
+			config.Interaction.OnExitPlanModeRequest = (req, invocation) => HandleExitPlanModeAsync(req, invocation, cancellationToken);
 		}
 
 		return config;
 	}
 
-	private async Task<GitHub.Copilot.UserInputResponse> HandleUserInputAsync(UserInputRequest request, CancellationToken cancellationToken)
+	private async Task<Microsoft.Copilot.UserInputResponse> HandleUserInputAsync(UserInputRequest request, CancellationToken cancellationToken)
 	{
 		var response = await _engineToolContext!.RequestHumanInputAsync(
 			request.Question,
@@ -1095,7 +1049,7 @@ public partial class CopilotAgent : IAgent
 		if (response is null)
 			throw new InvalidOperationException("No operator context is available to answer the agent's question.");
 
-		return new GitHub.Copilot.UserInputResponse
+		return new Microsoft.Copilot.UserInputResponse
 		{
 			Answer = response.ResolveContent(),
 			WasFreeform = string.IsNullOrWhiteSpace(response.Choice),
@@ -1107,9 +1061,9 @@ public partial class CopilotAgent : IAgent
 	/// Accepts with the operator's reply (a JSON object is passed through verbatim; free-form text
 	/// is wrapped under a <c>response</c> key) or declines on cancellation / missing run identity.
 	/// </summary>
-	// UIElicitationResponseAction is an evaluation-only SDK API (GHCP001); the elicitation
+	// UIElicitationResponseAction is an evaluation-only SDK API (MCPSDK001); the elicitation
 	// request/response handshake is the SDK's supported integration point, so suppress narrowly.
-#pragma warning disable GHCP001
+#pragma warning disable MCPSDK001
 	private async Task<ElicitationResult> HandleElicitationAsync(ElicitationContext context, CancellationToken cancellationToken)
 	{
 		var prompt = string.IsNullOrWhiteSpace(context.Message)
@@ -1124,22 +1078,22 @@ public partial class CopilotAgent : IAgent
 
 			if (response is null)
 			{
-				return new ElicitationResult { Action = GitHub.Copilot.Rpc.UIElicitationResponseAction.Decline, Content = new Dictionary<string, object>() };
+				return new ElicitationResult { Action = Microsoft.Copilot.Rpc.UIElicitationResponseAction.Decline, Content = new Dictionary<string, object>() };
 			}
 
 			return new ElicitationResult
 			{
-				Action = GitHub.Copilot.Rpc.UIElicitationResponseAction.Accept,
+				Action = Microsoft.Copilot.Rpc.UIElicitationResponseAction.Accept,
 				Content = BuildElicitationContent(response.ResolveContent()),
 			};
 		}
 		catch (OperationCanceledException)
 		{
 			// Step/orchestration timeout or external cancellation — decline so the turn unwinds.
-			return new ElicitationResult { Action = GitHub.Copilot.Rpc.UIElicitationResponseAction.Decline, Content = new Dictionary<string, object>() };
+			return new ElicitationResult { Action = Microsoft.Copilot.Rpc.UIElicitationResponseAction.Decline, Content = new Dictionary<string, object>() };
 		}
 	}
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 
 	private static IDictionary<string, object> BuildElicitationContent(string reply)
 	{
@@ -1231,10 +1185,10 @@ public partial class CopilotAgent : IAgent
 	/// Builds the SDK permission handler from the step's <see cref="Engine.PermissionPolicy"/>:
 	/// auto-approve (default), deny-by-glob, or route to a human operator.
 	/// </summary>
-	// PermissionDecision is an evaluation-only SDK API (GHCP001); the permission handler is the
+	// PermissionDecision is an evaluation-only SDK API (MCPSDK001); the permission handler is the
 	// SDK's supported gate, so suppress narrowly across the policy methods.
-#pragma warning disable GHCP001
-	private Func<PermissionRequest, PermissionInvocation, Task<GitHub.Copilot.Rpc.PermissionDecision>> BuildPermissionHandler(CancellationToken cancellationToken)
+#pragma warning disable MCPSDK001
+	private Func<PermissionRequest, PermissionInvocation, Task<Microsoft.Copilot.Rpc.PermissionDecision>> BuildPermissionHandler(CancellationToken cancellationToken)
 	{
 		var policy = _permissionPolicy;
 		if (policy is null || policy.Mode == Engine.PermissionMode.ApproveAll)
@@ -1252,23 +1206,23 @@ public partial class CopilotAgent : IAgent
 		return (request, invocation) => EvaluateHumanApprovalAsync(request, cancellationToken);
 	}
 
-	private static GitHub.Copilot.Rpc.PermissionDecision EvaluateDenyList(PermissionRequest request, string[] deny)
+	private static Microsoft.Copilot.Rpc.PermissionDecision EvaluateDenyList(PermissionRequest request, string[] deny)
 	{
 		var (kind, target) = ExtractPermission(request);
 		if (IsDeniedByPolicy(kind, target, deny))
 		{
-			return GitHub.Copilot.Rpc.PermissionDecision.Reject(
+			return Microsoft.Copilot.Rpc.PermissionDecision.Reject(
 				$"Denied by orchestration permission policy ({kind}{(target is null ? string.Empty : $": {target}")}).");
 		}
 
-		return GitHub.Copilot.Rpc.PermissionDecision.ApproveOnce();
+		return Microsoft.Copilot.Rpc.PermissionDecision.ApproveOnce();
 	}
 
-	private async Task<GitHub.Copilot.Rpc.PermissionDecision> EvaluateHumanApprovalAsync(PermissionRequest request, CancellationToken cancellationToken)
+	private async Task<Microsoft.Copilot.Rpc.PermissionDecision> EvaluateHumanApprovalAsync(PermissionRequest request, CancellationToken cancellationToken)
 	{
 		if (_engineToolContext is null)
 		{
-			return GitHub.Copilot.Rpc.PermissionDecision.UserNotAvailable();
+			return Microsoft.Copilot.Rpc.PermissionDecision.UserNotAvailable();
 		}
 
 		var (kind, target) = ExtractPermission(request);
@@ -1286,16 +1240,16 @@ public partial class CopilotAgent : IAgent
 
 			if (response is null)
 			{
-				return GitHub.Copilot.Rpc.PermissionDecision.UserNotAvailable();
+				return Microsoft.Copilot.Rpc.PermissionDecision.UserNotAvailable();
 			}
 
 			return IsApproval(response)
-				? GitHub.Copilot.Rpc.PermissionDecision.ApproveOnce()
-				: GitHub.Copilot.Rpc.PermissionDecision.Reject(response.ResolveContent());
+				? Microsoft.Copilot.Rpc.PermissionDecision.ApproveOnce()
+				: Microsoft.Copilot.Rpc.PermissionDecision.Reject(response.ResolveContent());
 		}
 		catch (OperationCanceledException)
 		{
-			return GitHub.Copilot.Rpc.PermissionDecision.Reject("Permission request cancelled.");
+			return Microsoft.Copilot.Rpc.PermissionDecision.Reject("Permission request cancelled.");
 		}
 		finally
 		{
@@ -1315,7 +1269,8 @@ public partial class CopilotAgent : IAgent
 		PermissionRequestCustomTool customTool => ("customTool", customTool.ToolName),
 		PermissionRequestHook hook => ("hook", hook.ToolName),
 		PermissionRequestExtensionManagement extMgmt => ("extensionManagement", extMgmt.ExtensionName),
-		PermissionRequestExtensionPermissionAccess extAccess => ("extensionPermissionAccess", extAccess.ExtensionName),
+		// Keep Orchestra's existing permission kind so v1 deny-list rules still gate extension launches.
+		PermissionRequestExtensionLaunch launch => ("extensionPermissionAccess", launch.ExtensionName),
 		_ => (request.Kind ?? "unknown", null),
 	};
 
@@ -1334,7 +1289,7 @@ public partial class CopilotAgent : IAgent
 		var regex = "^" + System.Text.RegularExpressions.Regex.Escape(pattern).Replace("\\*", ".*").Replace("\\?", ".") + "$";
 		return System.Text.RegularExpressions.Regex.IsMatch(value, regex, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 	}
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 
 	/// <summary>
 	/// True when a permission request's <paramref name="kind"/> or <paramref name="target"/>
@@ -1352,7 +1307,7 @@ public partial class CopilotAgent : IAgent
 
 		return false;
 	}
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 
 	/// <summary>
 	/// Builds session hooks that capture structured audit log entries.
@@ -1615,7 +1570,7 @@ public partial class CopilotAgent : IAgent
 			? null
 			: availableModels?.FirstOrDefault(m => string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase));
 
-	internal static AvailableModelInfo MapAvailableModelInfo(ModelInfo model)
+	internal static AvailableModelInfo MapAvailableModelInfo(Microsoft.Copilot.Rpc.Model model)
 		=> new()
 		{
 			Id = model.Id,
@@ -1625,18 +1580,20 @@ public partial class CopilotAgent : IAgent
 			ReasoningEfforts = model.SupportedReasoningEfforts is { Count: > 0 }
 				? [.. model.SupportedReasoningEfforts]
 				: null,
-			PolicyState = model.Policy?.State,
+			PolicyState = model.Policy?.State.Value,
 			PolicyTerms = model.Policy?.Terms,
-			SupportsReasoningEffort = model.Capabilities?.Supports?.ReasoningEffort,
-			SupportsVision = model.Capabilities?.Supports?.Vision,
-			MaxContextWindowTokens = model.Capabilities?.Limits?.MaxContextWindowTokens,
-			MaxPromptTokens = model.Capabilities?.Limits?.MaxPromptTokens,
-			VisionSupportedMediaTypes = model.Capabilities?.Limits?.Vision?.SupportedMediaTypes is { Count: > 0 }
-				? [.. model.Capabilities.Limits.Vision.SupportedMediaTypes]
+			SupportsReasoningEffort = model.Capabilities.Supports?.ReasoningEffort,
+			SupportsVision = model.Capabilities.Supports?.Vision,
+			MaxContextWindowTokens = ToModelLimit(model.Capabilities.Limits?.MaxContextWindowTokens),
+			MaxPromptTokens = ToModelLimit(model.Capabilities.Limits?.MaxPromptTokens),
+			VisionSupportedMediaTypes = model.Capabilities.Limits?.Vision?.SupportedMediaTypes is { Count: > 0 } mediaTypes
+				? [.. mediaTypes]
 				: null,
-			MaxPromptImages = model.Capabilities?.Limits?.Vision?.MaxPromptImages,
-			MaxPromptImageSize = model.Capabilities?.Limits?.Vision?.MaxPromptImageSize,
+			MaxPromptImages = ToModelLimit(model.Capabilities.Limits?.Vision?.MaxPromptImages),
+			MaxPromptImageSize = ToModelLimit(model.Capabilities.Limits?.Vision?.MaxPromptImageSize),
 		};
+
+	private static int? ToModelLimit(long? value) => value is >= 0 and <= int.MaxValue ? (int)value : null;
 
 	private Dictionary<string, McpServerConfig> BuildMcpServers() => BuildMcpServerDictionary(_mcps);
 

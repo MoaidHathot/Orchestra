@@ -7,7 +7,7 @@ nav_order: 5
 
 # Orchestra.Copilot
 
-Orchestra.Copilot provides a GitHub Copilot SDK implementation of the agent interfaces defined in Orchestra.Engine.
+Orchestra.Copilot uses the Microsoft Copilot SDK to run GitHub Copilot agents through the interfaces defined in Orchestra.Engine.
 
 ## Overview
 
@@ -659,5 +659,5 @@ Console.WriteLine($"Tokens: {result.Usage?.InputTokens} in, {result.Usage?.Outpu
 
 - **Target Framework**: .NET 10.0
 - **Project Reference**: `Orchestra.Engine`
-- **Package Reference**: `GitHub.Copilot.SDK` (v1.0.34; matched CLI 1.0.112)
+- **Package Reference**: [`Microsoft.Copilot.SDK` 2.0.4](https://www.nuget.org/packages/Microsoft.Copilot.SDK/2.0.4), the successor to `GitHub.Copilot.SDK`. Orchestra runs the matching GitHub Copilot CLI **1.0.117** over stdio. If you set `ORCHESTRA_COPILOT_CLI_PATH`, point it at that CLI version.
 {% endraw %}

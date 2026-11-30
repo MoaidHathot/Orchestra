@@ -1,6 +1,6 @@
 using System.Threading.Channels;
 using FluentAssertions;
-using GitHub.Copilot;
+using Microsoft.Copilot;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -526,42 +526,40 @@ public class CopilotAgentSwapTests
 
 		public int DiagnosticHash => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
 
-		public List<SessionConfig> CreateCalls { get; } = [];
-		public List<(string sessionId, ResumeSessionConfig config)> ResumeCalls { get; } = [];
+		public List<CreateSessionOptions> CreateCalls { get; } = [];
+		public List<(string sessionId, ResumeSessionOptions config)> ResumeCalls { get; } = [];
 
 		public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 		public Task StopAsync() => Task.CompletedTask;
 		public Task PingAsync(string message, CancellationToken cancellationToken) => Task.CompletedTask;
 
-		public Task<ICopilotSession> CreateSessionAsync(SessionConfig config, CancellationToken cancellationToken)
+		public Task<ICopilotSession> CreateSessionAsync(CreateSessionOptions config, CancellationToken cancellationToken)
 		{
 			CreateCalls.Add(config);
 			if (_createSessionThrows is not null)
 				return Task.FromException<ICopilotSession>(_createSessionThrows);
 			if (_session is null)
 				throw new InvalidOperationException("ScriptedCopilotClient has no session configured.");
-			// SDK 1.0.0: CopilotAgent now wires the event handler via SessionConfig.OnEvent
-			// instead of session.On(...) — capture the config-supplied handler onto the
+			// CopilotAgent wires the event handler via Events.OnEvent. Capture it on the
 			// fake so the synthetic SessionIdleEvent fired from SendAsync still drives the
 			// session's TaskCompletionSource. Without this the test hangs waiting for
 			// completion that never arrives.
-			if (config.OnEvent is { } onEvent)
+			if (config.Events.OnEvent is { } onEvent)
 			{
 				_session.WireConfigHandler(onEvent);
 			}
 			return Task.FromResult<ICopilotSession>(_session);
 		}
 
-		public Task<ICopilotSession> ResumeSessionAsync(string sessionId, ResumeSessionConfig config, CancellationToken cancellationToken)
+		public Task<ICopilotSession> ResumeSessionAsync(string sessionId, ResumeSessionOptions config, CancellationToken cancellationToken)
 		{
 			ResumeCalls.Add((sessionId, config));
 			if (_resumeSessionThrows is not null)
 				return Task.FromException<ICopilotSession>(_resumeSessionThrows);
 			if (_session is null)
 				throw new InvalidOperationException("ScriptedCopilotClient has no session configured for resume.");
-			// Mirror of the CreateSessionAsync path — see comment above. Both paths route
-			// the handler through SessionConfig.OnEvent on the SDK 1.0.0 wire.
-			if (config.OnEvent is { } onEvent)
+			// Resume also registers the handler before the RPC.
+			if (config.Events.OnEvent is { } onEvent)
 			{
 				_session.WireConfigHandler(onEvent);
 			}
@@ -570,8 +568,8 @@ public class CopilotAgentSwapTests
 
 		public Task<string?> GetLastSessionIdAsync(CancellationToken cancellationToken) => Task.FromResult<string?>(null);
 		public Task DeleteSessionAsync(string sessionId, CancellationToken cancellationToken) => Task.CompletedTask;
-		public Task<IReadOnlyList<ModelInfo>> ListModelsAsync(CancellationToken cancellationToken)
-			=> Task.FromResult<IReadOnlyList<ModelInfo>>([]);
+		public Task<IReadOnlyList<Microsoft.Copilot.Rpc.Model>> ListModelsAsync(CancellationToken cancellationToken)
+			=> Task.FromResult<IReadOnlyList<Microsoft.Copilot.Rpc.Model>>([]);
 		public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 	}
 
@@ -581,7 +579,7 @@ public class CopilotAgentSwapTests
 		private readonly bool _completeImmediately;
 		// SDK 1.0.0 dropped the SessionEventHandler delegate; sessions now register
 		// plain Action<SessionEvent> callbacks. CopilotAgent registers the handler at
-		// config time via SessionConfig.OnEvent, so the fake ScriptedCopilotClient
+		// config time via CreateSessionOptions.Events.OnEvent, so the fake ScriptedCopilotClient
 		// calls WireConfigHandler on construction; legacy code that calls session.On()
 		// after creation also lands here.
 		private Action<SessionEvent>? _handler;
@@ -602,7 +600,7 @@ public class CopilotAgentSwapTests
 		}
 
 		/// <summary>
-		/// Test seam: lets the fake client install the SessionConfig.OnEvent handler
+		/// Test seam: lets the fake client install the CreateSessionOptions.Events.OnEvent handler
 		/// onto this session. Mirrors what the SDK 1.0.0 runtime does internally when
 		/// the config-supplied OnEvent fires for events the runtime emits.
 		/// </summary>

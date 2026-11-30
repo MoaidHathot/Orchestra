@@ -97,6 +97,7 @@ public sealed record AgentProviderCapabilities
 
 	/// <summary>Tool exclusion list (<see cref="AgentBuildConfig.ExcludedTools"/>).</summary>
 	public bool ExcludedTools { get; init; }
+	public bool AvailableTools { get; init; }
 
 	/// <summary>
 	/// A capability set with every feature enabled. Convenience for in-memory / test builders that
@@ -132,6 +133,7 @@ public sealed record AgentProviderCapabilities
 		InfiniteSessionThresholds = true,
 		Attachments = true,
 		ExcludedTools = true,
+		AvailableTools = true,
 	};
 
 	/// <summary>
@@ -258,5 +260,7 @@ public sealed record AgentProviderCapabilities
 		{
 			yield return nameof(config.ExcludedTools);
 		}
+		if (!AvailableTools && config.AvailableTools is not null)
+			yield return nameof(config.AvailableTools);
 	}
 }

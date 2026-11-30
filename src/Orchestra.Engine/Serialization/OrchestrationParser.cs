@@ -58,18 +58,10 @@ public static class OrchestrationParser
 	}
 
 	public static Orchestration ParseOrchestration(string json, Mcp[] availableMcps)
-	{
-		var variables = ExtractVariables(json);
-		var context = new StepParseContext(BaseDirectory: null, Variables: variables);
-		var options = CreateOptions(s_defaultParserRegistry, context);
+		=> ParseOrchestration(json, availableMcps, s_defaultParserRegistry);
 
-		var orchestration = JsonSerializer.Deserialize<Orchestration>(json, options)
-			?? throw new InvalidOperationException("Failed to deserialize orchestration JSON.");
-
-		HookDefinitionResolver.ApplyBaseDirectory(orchestration.Hooks, baseDirectory: null);
-		ResolveStepMcps(orchestration, availableMcps);
-		return orchestration;
-	}
+	private static string HashDocument(string json) => Convert.ToHexStringLower(
+		System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json)));
 
 	/// <summary>
 	/// Parses orchestration JSON using a custom step type parser registry.
@@ -85,6 +77,7 @@ public static class OrchestrationParser
 			?? throw new InvalidOperationException("Failed to deserialize orchestration JSON.");
 
 		HookDefinitionResolver.ApplyBaseDirectory(orchestration.Hooks, baseDirectory: null);
+		orchestration.DefinitionHash = HashDocument(json);
 		ResolveStepMcps(orchestration, availableMcps);
 		return orchestration;
 	}
@@ -102,6 +95,7 @@ public static class OrchestrationParser
 		var result = JsonSerializer.Deserialize<Orchestration>(json, CreateOptions(s_defaultParserRegistry, context))
 			?? throw new InvalidOperationException("Failed to deserialize orchestration JSON.");
 		ApplySourcePath(result, sourcePath, null);
+		result.DefinitionHash = HashDocument(json);
 		HookDefinitionResolver.ApplyBaseDirectory(result.Hooks, baseDirectory);
 		ResolveStepMcps(result, availableMcps);
 		return result;
@@ -148,6 +142,7 @@ public static class OrchestrationParser
 		var orchestration = JsonSerializer.Deserialize<Orchestration>(json, options)
 			?? throw new InvalidOperationException("Failed to deserialize orchestration JSON.");
 		ApplySourcePath(orchestration, path, sourcePath);
+		orchestration.DefinitionHash = HashDocument(json);
 
 		HookDefinitionResolver.ApplyBaseDirectory(orchestration.Hooks, baseDirectory);
 		ResolveStepMcps(orchestration, availableMcps);

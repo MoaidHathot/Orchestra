@@ -123,7 +123,7 @@ For deep-dives on specific subsystems:
 |---|---|---|
 | Hosting / DI | `Microsoft.Extensions.Hosting` | Generic host, DI container, lifetime |
 | Web | `Microsoft.AspNetCore.App` | HTTP APIs (framework reference) |
-| AI / Agents | `GitHub.Copilot.SDK` | Copilot agent integration |
+| AI / Agents | `Microsoft.Copilot.SDK` | GitHub Copilot agent integration |
 | Protocol | `ModelContextProtocol` | MCP server/client |
 | Scheduling | `Cronos` | Cron expression parsing |
 | Terminal UI | `Spectre.Console` | Rich TUI rendering |
@@ -141,11 +141,11 @@ For deep-dives on specific subsystems:
 
 | Package | Version | Type | Purpose |
 |---|---|---|---|
-| `Microsoft.Extensions.Logging.Abstractions` | 10.0.14 | .NET Prod | Logging abstraction (`ILogger`) |
+| `Microsoft.Extensions.Logging.Abstractions` | 10.0.15 | .NET Prod | Logging abstraction (`ILogger`) |
 | `Microsoft.Extensions.Hosting` | 10.0.9 | .NET Prod | Generic host / DI / lifetime |
 | `Microsoft.Extensions.Http` | 10.0.9 | .NET Prod | `HttpClient` factory |
 | `Microsoft.Extensions.Options` | 10.0.9 | .NET Prod | Options pattern (`IOptions<T>`) |
-| `GitHub.Copilot.SDK` | 1.0.34 | .NET Prod | Copilot agent and sessionless decision integration |
+| `Microsoft.Copilot.SDK` | 2.0.4 | .NET Prod | Copilot agent and sessionless decision integration |
 | `ModelContextProtocol` | 1.3.0 | .NET Prod | MCP server/client protocol |
 | `Cronos` | 0.8.4 | .NET Prod | Cron expression parsing |
 | `Spectre.Console` | 0.50.0 | .NET Prod | Rich terminal UI |
@@ -170,14 +170,14 @@ For deep-dives on specific subsystems:
 | Risk | Severity | Detail |
 |---|---|---|
 | **`net10.0` runtime** | Low | .NET 10 is GA; the repo tracks the current 10.0.x servicing releases. |
-| **`GitHub.Copilot.SDK` 0.1.29** | 🔴 High | Pre-1.0; no stability guarantees. Breaking changes are likely as the Copilot platform matures. |
+| **`Microsoft.Copilot.SDK`** | 🟡 Medium | The SDK and CLI must use compatible protocol versions. Some session-control and decision APIs are still experimental. |
 | **`ModelContextProtocol` 0.2.0-preview.2** | 🔴 High | Rapidly evolving spec; SDK API surface expected to change significantly before stable release. |
 | **`mermaid` ^10.9.3** | 🟡 Medium | One major version behind (v11.x is stable); migration effort is low but should be tracked. |
 | **xunit v2/v3 runner mismatch** | 🟡 Medium | Forward-compatible but misaligned; worth unifying to avoid subtle test runner issues. |
 | **`react` ^18.3.1** | 🟢 Low | React 19 is stable but v18 is still actively maintained. Monitor for EOL timeline. |
 | **`Microsoft.AspNetCore.Mvc.Testing` preview** | 🟢 Low | Risk is inherited from the .NET 10 preview; no independent concern beyond that. |
 
-> **Reassess when:** .NET 10 reaches GA (Nov 2025) and `GitHub.Copilot.SDK` publishes a stable 1.x release.
+> Reassess the Copilot integration on major SDK or runtime protocol changes.
 
 ---
 
@@ -242,7 +242,7 @@ template-expression validator, so a broken example fails the build.
 
 ### High Priority
 
-1. **Pin preview dependencies with a GA upgrade plan.** `net10.0`, `GitHub.Copilot.SDK`, and `ModelContextProtocol` are all pre-stable. Document the expected GA dates and assign an owner to track breaking changes. Consider a `DEPENDENCY_ROADMAP.md` in the repo root.
+1. **Track experimental API usage.** Keep the Copilot SDK and its CLI version in sync and verify session and decision behavior when upgrading either.
 
 2. **Unify xUnit runner versions.** The mismatch between `xunit` 2.9.2 and `xunit.runner.visualstudio` 3.0.0 can cause subtle test runner inconsistencies. Align on a single major version across all test projects.
 

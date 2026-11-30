@@ -192,7 +192,7 @@ public class McpProxyToolIsolationTests
 		Headers = [],
 	};
 
-	private static WebApplication BuildTestMcpServer(int port, string[] toolNames)
+	internal static WebApplication BuildTestMcpServer(int port, string[] toolNames)
 	{
 		var builder = WebApplication.CreateSlimBuilder();
 		builder.Logging.SetMinimumLevel(LogLevel.Warning);

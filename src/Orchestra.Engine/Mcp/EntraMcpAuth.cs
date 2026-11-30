@@ -12,6 +12,8 @@ public sealed class EntraMcpAuth
 	public required Guid TenantId { get; init; }
 	public required string[] Scopes { get; init; }
 	public string RedirectUri { get; init; } = "http://localhost/";
+	/// <summary>Require operator admission for this connection and its exact allowedTools before starting the agent.</summary>
+	public bool ApprovalInbox { get; init; }
 
 	public static void ValidateManagedConnection(RemoteMcp server)
 	{
@@ -22,6 +24,8 @@ public sealed class EntraMcpAuth
 		if (server.AllowedTools is {} tools && (tools.Length == 0 || !tools.All(ValidName) || tools.Distinct(StringComparer.Ordinal).Count() != tools.Length))
 			throw new JsonException($"MCP '{server.Name}': allowedTools must contain unique, exact tool names (no wildcards).");
 		if (server.Auth is not {} auth) return;
+		if (auth.ApprovalInbox && server.AllowedTools is null)
+			throw new JsonException($"MCP '{server.Name}': approvalInbox requires an explicit allowedTools list.");
 		if (auth.Type != "entra" || auth.ClientId == Guid.Empty || auth.TenantId == Guid.Empty ||
 			auth.Scopes is not { Length: > 0 } || auth.Scopes.Any(s => string.IsNullOrWhiteSpace(s) || s.Any(char.IsWhiteSpace)))
 			throw new JsonException($"MCP '{server.Name}': specify auth.type 'entra', clientId, tenantId and explicit delegated scopes.");

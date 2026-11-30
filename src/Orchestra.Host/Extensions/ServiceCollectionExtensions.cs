@@ -228,6 +228,10 @@ public static class ServiceCollectionExtensions
 		});
 
 		// McpManager: manages globally shared MCP servers from orchestra.mcp.json
+		services.TryAddSingleton<EntraMcpCredentials>();
+		services.TryAddSingleton<IInboxIdentity>(sp => sp.GetRequiredService<EntraMcpCredentials>());
+		services.TryAddSingleton<AuthenticationInbox>();
+		services.AddHostedService<InboxNotifications>();
 		services.AddSingleton<McpManager>();
 
 		// McpServerOptions: a default registration so the launcher can resolve it even when

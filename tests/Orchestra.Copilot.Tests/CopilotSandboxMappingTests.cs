@@ -1,4 +1,4 @@
-#pragma warning disable GHCP001 // SandboxConfig is an evaluation-only SDK API.
+#pragma warning disable MCPSDK001 // SandboxConfig is an evaluation-only SDK API.
 using FluentAssertions;
 using Orchestra.Engine;
 using Xunit;

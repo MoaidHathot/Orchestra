@@ -22,6 +22,7 @@ public sealed partial class PromptStepTypeParser : IStepTypeParser
 		{
 			Name = stepName,
 			CapturePlans = root.TryGetProperty("capturePlans", out var capturePlans) ? capturePlans.GetBoolean() : null,
+			McpPurpose = root.TryGetProperty("mcpPurpose", out var purpose) ? purpose.GetString() : null,
 			Type = OrchestrationStepType.Prompt,
 			DependsOn = baseFields.DependsOn,
 			Enabled = baseFields.Enabled,

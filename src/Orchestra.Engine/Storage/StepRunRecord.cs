@@ -273,6 +273,8 @@ public enum StepErrorCategory
 	/// function (e.g. an invalid regular expression passed to <c>matches()</c>).
 	/// </summary>
 	ConditionError,
+	/// <summary>Managed MCP admission failed before inference. The gate already applied its retry budget.</summary>
+	McpAdmission,
 }
 
 /// <summary>

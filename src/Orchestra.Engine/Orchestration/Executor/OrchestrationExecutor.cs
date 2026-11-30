@@ -462,6 +462,7 @@ public partial class OrchestrationExecutor
 		var context = new OrchestrationExecutionContext
 		{
 			RunCancellationToken = effectiveStepToken,
+			DefinitionHash = orchestration.DefinitionHash,
 			ResolveExternalCancellationCause = resolveExternalCancellationCause,
 			Parameters = effectiveParams,
 			OrchestrationInfo = new OrchestrationInfo(
@@ -1485,7 +1486,7 @@ public partial class OrchestrationExecutor
 		var result = await ExecuteOrSkipStepAsync(step, executor, context, stepResults, cancellationToken);
 
 		// Only retry on failures (not skips or successes)
-		if (result.Status != ExecutionStatus.Failed)
+		if (result.Status != ExecutionStatus.Failed || result.ErrorCategory == StepErrorCategory.McpAdmission)
 			return result;
 
 		// Skip retries when the underlying agent client is unhealthy — retrying on a
@@ -1529,7 +1530,7 @@ public partial class OrchestrationExecutor
 				context.SetLoopFeedback(step.Name, loopFeedback);
 			result = await ExecuteOrSkipStepAsync(step, executor, context, stepResults, cancellationToken);
 
-			if (result.Status != ExecutionStatus.Failed)
+			if (result.Status != ExecutionStatus.Failed || result.ErrorCategory == StepErrorCategory.McpAdmission)
 			{
 				// Succeeded after retries — attach retry history to the result
 				return result with { RetryHistory = retryHistory };

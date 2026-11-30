@@ -47,6 +47,7 @@ import AddModal from './components/modals/AddModal';
 import RunModal from './components/modals/RunModal';
 import ExecutionModal from './components/modals/ExecutionModal';
 import McpsModal from './components/modals/McpsModal';
+import AuthenticationInbox from './components/AuthenticationInbox';
 const BuilderModal = lazy(() => import('./components/modals/BuilderModal'));
 const WorkspaceModal = lazy(() => import('./components/modals/WorkspaceModal'));
 import type { WorkspaceTab } from './components/modals/WorkspaceModal';
@@ -2054,6 +2055,7 @@ function App(): React.JSX.Element {
             <button className="btn" onClick={() => { setWorkspaceTab('welcome'); setSidebarOpen(false); }}>Get started</button>
             <button className="btn" onClick={() => { setWorkspaceTab('providers'); setSidebarOpen(false); }}>Settings</button>
           </div>
+          <div className="header-btn-row"><AuthenticationInbox /></div>
           <div className="header-btn-row">
             <button
               className="btn"

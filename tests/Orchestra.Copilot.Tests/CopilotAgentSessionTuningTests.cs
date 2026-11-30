@@ -1,5 +1,5 @@
 using FluentAssertions;
-using GitHub.Copilot;
+using Microsoft.Copilot;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Orchestra.Engine;
@@ -9,7 +9,7 @@ namespace Orchestra.Copilot.Tests;
 
 /// <summary>
 /// Tests that per-step session-tuning options (reasoning summary, context tier,
-/// working directory, GitHub token) flow onto the SDK <see cref="SessionConfig"/> and
+/// working directory, GitHub token) flow onto the SDK <see cref="CreateSessionOptions"/> and
 /// are mirrored onto the resume path so a CLI swap+resume preserves them.
 /// </summary>
 public class CopilotAgentSessionTuningTests
@@ -26,7 +26,7 @@ public class CopilotAgentSessionTuningTests
 		string[]? skillDirectories = null)
 	{
 		return new CopilotAgent(
-			clientPool: new FixedCopilotClientPool(new CopilotSdkClientAdapter(new CopilotClient(), ownsClient: false)),
+			clientPool: new FixedCopilotClientPool(new CopilotSdkClientAdapter(new CopilotClient(new() { Mode = CopilotClientMode.CodingAgent }), ownsClient: false)),
 			model: "test-model",
 			systemPrompt: null,
 			mcps: [],
@@ -67,7 +67,7 @@ public class CopilotAgentSessionTuningTests
 	{
 		var config = CreateAgent(reasoningLevel: level).BuildSessionConfig();
 
-		config.ReasoningEffort.Should().Be(expected);
+		config.Inference.ReasoningEffort.Should().Be(expected);
 	}
 
 	[Fact]
@@ -75,7 +75,7 @@ public class CopilotAgentSessionTuningTests
 	{
 		var config = CreateAgent().BuildSessionConfig();
 
-		config.ReasoningEffort.Should().BeNull();
+		config.Inference.ReasoningEffort.Should().BeNull();
 	}
 
 	[Fact]
@@ -93,7 +93,7 @@ public class CopilotAgentSessionTuningTests
 
 		var resume = agent.BuildResumeSessionConfig(baseConfig);
 
-		resume.ReasoningEffort.Should().Be("max");
+		resume.Inference.ReasoningEffort.Should().Be("max");
 	}
 
 	[Theory]
@@ -104,14 +104,14 @@ public class CopilotAgentSessionTuningTests
 	{
 		var expected = level switch
 		{
-			Orchestra.Engine.ReasoningSummaryLevel.None => GitHub.Copilot.ReasoningSummary.None,
-			Orchestra.Engine.ReasoningSummaryLevel.Concise => GitHub.Copilot.ReasoningSummary.Concise,
-			_ => GitHub.Copilot.ReasoningSummary.Detailed,
+			Orchestra.Engine.ReasoningSummaryLevel.None => Microsoft.Copilot.ReasoningSummary.None,
+			Orchestra.Engine.ReasoningSummaryLevel.Concise => Microsoft.Copilot.ReasoningSummary.Concise,
+			_ => Microsoft.Copilot.ReasoningSummary.Detailed,
 		};
 
 		var config = CreateAgent(reasoningSummary: level).BuildSessionConfig();
 
-		config.ReasoningSummary.Should().Be(expected);
+		config.Inference.ReasoningSummary.Should().Be(expected);
 	}
 
 	[Theory]
@@ -120,12 +120,12 @@ public class CopilotAgentSessionTuningTests
 	public void BuildSessionConfig_MapsContextTier(Orchestra.Engine.ContextTier tier)
 	{
 		var expected = tier == Orchestra.Engine.ContextTier.LongContext
-			? GitHub.Copilot.ContextTier.LongContext
-			: GitHub.Copilot.ContextTier.Default;
+			? Microsoft.Copilot.ContextTier.LongContext
+			: Microsoft.Copilot.ContextTier.Default;
 
 		var config = CreateAgent(contextTier: tier).BuildSessionConfig();
 
-		config.ContextTier.Should().Be(expected);
+		config.Inference.ContextTier.Should().Be(expected);
 	}
 
 	[Fact]
@@ -136,7 +136,7 @@ public class CopilotAgentSessionTuningTests
 		var config = CreateAgent(workingDirectory: dir, gitHubToken: "tok-123").BuildSessionConfig();
 
 		config.WorkingDirectory.Should().Be(dir);
-		config.GitHubToken.Should().Be("tok-123");
+		config.GitHub.Token.Should().Be("tok-123");
 	}
 
 	[Fact]
@@ -144,10 +144,10 @@ public class CopilotAgentSessionTuningTests
 	{
 		var config = CreateAgent().BuildSessionConfig();
 
-		config.ReasoningSummary.Should().BeNull();
-		config.ContextTier.Should().BeNull();
+		config.Inference.ReasoningSummary.Should().BeNull();
+		config.Inference.ContextTier.Should().BeNull();
 		config.WorkingDirectory.Should().BeNull();
-		config.GitHubToken.Should().BeNull();
+		config.GitHub.Token.Should().BeNull();
 	}
 
 	[Fact]
@@ -163,10 +163,10 @@ public class CopilotAgentSessionTuningTests
 
 		var resume = agent.BuildResumeSessionConfig(baseConfig);
 
-		resume.ReasoningSummary.Should().Be(GitHub.Copilot.ReasoningSummary.Detailed);
-		resume.ContextTier.Should().Be(GitHub.Copilot.ContextTier.LongContext);
+		resume.Inference.ReasoningSummary.Should().Be(Microsoft.Copilot.ReasoningSummary.Detailed);
+		resume.Inference.ContextTier.Should().Be(Microsoft.Copilot.ContextTier.LongContext);
 		resume.WorkingDirectory.Should().Be(dir);
-		resume.GitHubToken.Should().Be("tok-xyz");
+		resume.GitHub.Token.Should().Be("tok-xyz");
 	}
 
 	[Theory]
@@ -180,36 +180,36 @@ public class CopilotAgentSessionTuningTests
 			instructionDirectories: ["instructions"], skillDirectories: ["skills"]);
 		var create = agent.BuildSessionConfig();
 		var resume = agent.BuildResumeSessionConfig(create);
-		foreach (var config in new SessionConfigBase[] { create, resume })
+		foreach (var config in new SessionOptionsBase[] { create, resume })
 		{
 			config.EnableConfigDiscovery.Should().Be(discovery);
-			config.EnableOnDemandInstructionDiscovery.Should().Be(onDemand);
-			config.EnableSkills.Should().BeTrue("explicit and built-in skills remain usable when ambient discovery is off");
-			config.EnableSessionStore.Should().BeFalse();
-			config.Memory!.Enabled.Should().BeFalse();
-			config.InstructionDirectories.Should().Equal("instructions");
-			config.SkillDirectories.Should().Equal("skills");
+			config.Instructions.OnDemandDiscovery.Should().Be(onDemand);
+			config.Skills.Enabled.Should().BeTrue("explicit and built-in skills remain usable when ambient discovery is off");
+			config.State.EnableCrossSessionStore.Should().BeFalse();
+			config.State.Memory!.Enabled.Should().BeFalse();
+			config.Instructions.Directories.Should().Equal("instructions");
+			config.Skills.Directories.Should().Equal("skills");
 		}
 	}
 
 	[Fact]
 	public void ExplicitEmptyInstructionDirectories_OverrideLegacySkillDirectoryFallback()
 	{
-		CreateAgent(skillDirectories: ["skills"]).BuildSessionConfig().InstructionDirectories.Should().Equal("skills");
-		CreateAgent(instructionDirectories: [], skillDirectories: ["skills"]).BuildSessionConfig().InstructionDirectories.Should().BeEmpty();
+		CreateAgent(skillDirectories: ["skills"]).BuildSessionConfig().Instructions.Directories.Should().Equal("skills");
+		CreateAgent(instructionDirectories: [], skillDirectories: ["skills"]).BuildSessionConfig().Instructions.Directories.Should().BeEmpty();
 	}
 
 	[Fact]
 	public void NativeResponseFormat_PreservesSchemaAfterSourceDocumentIsDisposed()
 	{
-#pragma warning disable GHCP001
-		GitHub.Copilot.Rpc.ResponseFormatJsonSchema format;
+#pragma warning disable MCPSDK001
+		Microsoft.Copilot.Rpc.ResponseFormatJsonSchema format;
 		using (var document = System.Text.Json.JsonDocument.Parse("""{"type":"object","properties":{"count":{"type":"integer"}},"required":["count"],"additionalProperties":false}"""))
 			format = CopilotSdkSessionAdapter.BuildResponseFormat(document.RootElement);
 		format.JsonSchema.Name.Should().Be("orchestra_response");
 		format.JsonSchema.Strict.Should().BeTrue();
 		format.JsonSchema.Schema.GetProperty("properties").GetProperty("count").GetProperty("type").GetString().Should().Be("integer");
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 	}
 
 	[Theory]
@@ -220,11 +220,11 @@ public class CopilotAgentSessionTuningTests
 	[InlineData("{\"type\":\"object\",\"properties\":{\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"object\"}}},\"required\":[\"steps\"],\"additionalProperties\":false}")]
 	public void OpenEndedContracts_DoNotRequestUnsupportedNativeStrictMode(string json)
 	{
-#pragma warning disable GHCP001
+#pragma warning disable MCPSDK001
 		using var schema = System.Text.Json.JsonDocument.Parse(json);
 		var format = CopilotSdkSessionAdapter.BuildResponseFormat(schema.RootElement);
 		format.JsonSchema.Strict.Should().BeFalse();
 		format.JsonSchema.Schema.GetRawText().Should().Be(json, "the engine still validates the original contract");
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 	}
 }

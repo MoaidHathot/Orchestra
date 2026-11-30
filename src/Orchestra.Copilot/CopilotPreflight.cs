@@ -104,8 +104,8 @@ public static partial class CopilotPreflight
 				CopilotCliBootstrap.CopilotCliVersion, Rid: null, Error: ex.Message);
 		}
 
-		var bundled = Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native", binaryName);
-		if (File.Exists(bundled))
+		var nativeDirectory = Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native");
+		if (CopilotCliBootstrap.FindBundledExecutable(nativeDirectory, binaryName, allowRuntimeWrapper: false) is { } bundled)
 			return new CopilotCliProbe(true, bundled, CopilotCliSource.Bundled, CopilotCliBootstrap.CopilotCliVersion, rid, null);
 
 		var cached = Path.Combine(

@@ -7,8 +7,9 @@ using Orchestra.Engine;
 namespace Orchestra.Host.Mcp;
 
 /// <summary>One protected SDK token cache per endpoint and delegated identity. Only Connect can open a browser.</summary>
-public sealed class EntraMcpCredentials
+public sealed class EntraMcpCredentials : IInboxIdentity
 {
+	private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Path, string Account), InteractiveBrowserCredential> _reviewed = new();
 	private readonly string _directory;
 	private readonly Func<InteractiveBrowserCredentialOptions, InteractiveBrowserCredential> _create;
 
@@ -50,6 +51,7 @@ public sealed class EntraMcpCredentials
 			if (!OperatingSystem.IsWindows()) fileOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 			await using (var stream = new FileStream(temp, fileOptions)) await account.SerializeAsync(stream, token);
 			File.Move(temp, path, overwrite: true);
+			foreach (var key in _reviewed.Keys.Where(k => k.Path == path)) _reviewed.TryRemove(key, out _);
 		}
 		finally { File.Delete(temp); }
 	}
@@ -57,7 +59,47 @@ public sealed class EntraMcpCredentials
 	internal TokenCredential OpenSilent(RemoteMcp server)
 		=> new SilentCredential(() => Restore(server), $"Sign in with 'orchestra mcp connect {server.Name}' and retry.");
 
-	private InteractiveBrowserCredential Restore(RemoteMcp server)
+	public InboxAccount? SelectedAccount(RemoteMcp server)
+	{
+		var (_, path) = Settings(server);
+		try
+		{
+			using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+			var account = AuthenticationRecord.Deserialize(stream);
+			return Guid.TryParse(account.TenantId, out var tenant) && tenant == server.Auth!.TenantId &&
+				Guid.TryParse(account.ClientId, out var client) && client == server.Auth.ClientId && !string.IsNullOrEmpty(account.HomeAccountId)
+				? new(account.HomeAccountId, account.Username ?? account.HomeAccountId) : null;
+		}
+		catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or JsonException or InvalidOperationException or FormatException) { return null; }
+	}
+
+	public async Task<InboxAccount> CheckSilentAsync(RemoteMcp server, CancellationToken token)
+	{
+		var account = SelectedAccount(server) ?? throw new AuthFailure("SignInRequired");
+		await ForAccount(server, account.Id).GetTokenAsync(new TokenRequestContext(server.Auth!.Scopes), token);
+		if (SelectedAccount(server)?.Id != account.Id) throw new AuthFailure("AccountChanged");
+		return account;
+	}
+	private InteractiveBrowserCredential ForAccount(RemoteMcp server, string accountId) =>
+		_reviewed.GetOrAdd((Settings(server).RecordPath, accountId), _ => Restore(server, accountId));
+
+	internal TokenCredential OpenForProxy(RemoteMcp server, AuthenticationInbox? inbox)
+	{
+		if (inbox is null || server.Auth?.ApprovalInbox != true) return OpenSilent(server);
+		return new ReviewedCredential((request, ct) => inbox.BackendTokenAsync(server, async (expected, token) =>
+		{
+			// Validate the record used to create THIS credential (not a previous cached client's account).
+			var credential = ForAccount(server, expected);
+			return await credential.GetTokenAsync(request, token).ConfigureAwait(false);
+		}, ct));
+	}
+	private sealed class ReviewedCredential(Func<TokenRequestContext, CancellationToken, Task<AccessToken>> acquire) : TokenCredential
+	{
+		public override AccessToken GetToken(TokenRequestContext request, CancellationToken token) => acquire(request, token).GetAwaiter().GetResult();
+		public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext request, CancellationToken token) => new(acquire(request, token));
+	}
+
+	private InteractiveBrowserCredential Restore(RemoteMcp server, string? expectedAccount = null)
 	{
 		var (options, path) = Settings(server);
 		try
@@ -71,8 +113,9 @@ public sealed class EntraMcpCredentials
 		}
 		catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or JsonException or InvalidDataException or FormatException or InvalidOperationException)
 		{
-			throw new InvalidOperationException($"Sign in with 'orchestra mcp connect {server.Name}' and retry.", ex);
+			throw new AuthFailure("SignInRequired", instruction: $"Sign in with 'orchestra mcp connect {server.Name}' and retry.");
 		}
+		if (expectedAccount is not null && options.AuthenticationRecord.HomeAccountId != expectedAccount) throw new AuthFailure("AccountChanged");
 		return _create(options);
 	}
 
@@ -84,12 +127,14 @@ public sealed class EntraMcpCredentials
 		public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken)
 		{
 			try { return _credential.Value.GetToken(requestContext, cancellationToken); }
-			catch (AuthenticationRequiredException ex) { throw new InvalidOperationException(instruction, ex); }
+			catch (AuthenticationRequiredException ex) { throw Classify(ex); }
 		}
 		public override async ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken)
 		{
 			try { return await _credential.Value.GetTokenAsync(requestContext, cancellationToken); }
-			catch (AuthenticationRequiredException ex) { throw new InvalidOperationException(instruction, ex); }
+			catch (AuthenticationRequiredException ex) { throw Classify(ex); }
 		}
+		private AuthFailure Classify(AuthenticationRequiredException ex) => AuthFailure.From(ex) is { State: "PolicyBlocked" } blocked
+			? blocked : new("SignInRequired", instruction: instruction);
 	}
 }

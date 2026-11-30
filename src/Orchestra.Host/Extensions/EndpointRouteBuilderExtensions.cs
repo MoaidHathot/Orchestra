@@ -68,6 +68,7 @@ public static class EndpointRouteBuilderExtensions
 		endpoints.MapLogsApi();
 		endpoints.MapDashboardEventsApi(jsonOptions);
 		endpoints.MapHumanInputApi(jsonOptions);
+		endpoints.MapAuthenticationInbox();
 
 		return endpoints;
 	}

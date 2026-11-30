@@ -1,12 +1,12 @@
 using System.Text.Json;
-using GitHub.Copilot;
+using Microsoft.Copilot;
 using Orchestra.Engine;
-using Rpc = GitHub.Copilot.Rpc;
+using Rpc = Microsoft.Copilot.Rpc;
 
 namespace Orchestra.Copilot;
 
-// decisions.ask and its wire types are experimental in SDK 1.0.34. Keep them inside the adapter.
-#pragma warning disable GHCP001
+// decisions.ask and its wire types are experimental. Keep them inside the adapter.
+#pragma warning disable MCPSDK001
 internal sealed partial class CopilotSdkClientAdapter
 {
 	public async Task<DecisionResult> AskAsync(DecisionRequest request, CancellationToken cancellationToken)
@@ -22,13 +22,12 @@ internal sealed partial class CopilotSdkClientAdapter
 				model: request.Model, timeoutMs: timeoutMs, cancellationToken: cancellationToken).ConfigureAwait(false);
 			return ReadDecisionResult(request, result);
 		}
-		catch (IOException ex) when (ex.InnerException is RemoteRpcException { ErrorData: { ValueKind: JsonValueKind.Object } data } &&
+		catch (RemoteRpcException ex) when (ex.ErrorData is { ValueKind: JsonValueKind.Object } data &&
 			data.TryGetProperty("kind", out _))
 		{
-			// SDK wraps remote JSON-RPC failures in IOException (including non-transport errors).
 			var detail = data.Deserialize<Rpc.DecisionErrorData>()!;
 			var violations = detail.Violations is { Count: > 0 } list ? ": " + string.Join(", ", list.Select(v => $"{v.Path} ({v.Rule})")) : "";
-			var message = $"{detail.Kind}: {ex.InnerException.Message}{violations}";
+			var message = $"{detail.Kind}: {ex.Message}{violations}";
 			throw detail.Kind.Value switch
 			{
 				"timeout" => new TimeoutException(message, ex),
@@ -84,4 +83,4 @@ internal sealed partial class CopilotSdkClientAdapter
 		return double.Lerp(range.Min, range.Max, fraction);
 	}
 }
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001

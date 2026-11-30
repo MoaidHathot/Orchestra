@@ -3,7 +3,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Channels;
-using GitHub.Copilot;
+using Microsoft.Copilot;
 using Microsoft.Extensions.Logging;
 using Orchestra.Copilot;
 using Orchestra.Engine;
@@ -126,12 +126,13 @@ async Task<object> RunOrchestraAsync()
 
 async Task<object> RunSdkAsync()
 {
-	await using var client = new CopilotClient(new CopilotClientOptions
+	var clientOptions = new CopilotClientOptions
 	{
-		Connection = RuntimeConnection.ForStdio(config.CliPath),
-		WorkingDirectory = config.WorkingDirectory,
-		Logger = loggerFactory.CreateLogger<CopilotClient>(),
-	});
+		Mode = CopilotClientMode.CodingAgent,
+		Runtime = RuntimeConnection.ForSpawnedStdio(config.CliPath, workingDirectory: config.WorkingDirectory),
+		Observability = { Logger = loggerFactory.CreateLogger<CopilotClient>() },
+	};
+	await using var client = new CopilotClient(clientOptions);
 	await client.StartAsync(timeout.Token);
 	var runtime = await client.GetStatusAsync(timeout.Token);
 	var auth = await client.GetAuthStatusAsync(timeout.Token);
@@ -141,7 +142,7 @@ async Task<object> RunSdkAsync()
 		auth.IsAuthenticated,
 		auth.AuthType,
 		sdk = typeof(CopilotClient).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion,
-		clientMode = new CopilotClientOptions().Mode.ToString(),
+		clientMode = clientOptions.Mode.ToString(),
 	}, json));
 	if (config.Arm == "probe")
 	{
@@ -152,30 +153,35 @@ async Task<object> RunSdkAsync()
 	var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 	string? content = null;
 	string? error = null;
-	var sessionConfig = new SessionConfig
+	var sessionConfig = new CreateSessionOptions
 	{
 		Model = config.Model,
-		ReasoningEffort = config.ReasoningEffort,
-		ContextTier = GitHub.Copilot.ContextTier.Default,
+		Inference = { ReasoningEffort = config.ReasoningEffort, ContextTier = Microsoft.Copilot.ContextTier.Default },
 		WorkingDirectory = config.WorkingDirectory,
-		Streaming = true,
-		OnPermissionRequest = PermissionHandler.ApproveAll,
+		Permissions = { OnRequest = PermissionHandler.ApproveAll },
 		EnableConfigDiscovery = config.EnableConfigDiscovery,
-		EnableOnDemandInstructionDiscovery = config.EnableOnDemandInstructions,
-		EnableSessionStore = config.EnableSessionStore,
-		Memory = config.MemoryEnabled is { } memoryEnabled ? new MemoryConfiguration { Enabled = memoryEnabled } : null,
-		OnEvent = evt =>
+		Instructions = { OnDemandDiscovery = config.EnableOnDemandInstructions },
+		State =
 		{
-			events.Write(evt);
-			if (evt is AssistantMessageEvent message && evt.AgentId is null)
-				content = message.Data.Content;
-			if (evt is SessionErrorEvent failure)
+			EnableCrossSessionStore = config.EnableSessionStore,
+			Memory = config.MemoryEnabled is { } memoryEnabled ? new MemoryConfiguration { Enabled = memoryEnabled } : null,
+		},
+		Events =
+		{
+			Streaming = true,
+			OnEvent = evt =>
 			{
-				error = failure.Data.Message;
-				done.TrySetException(new InvalidOperationException(error));
-			}
-			if (evt is SessionIdleEvent && evt.AgentId is null)
-				done.TrySetResult();
+				events.Write(evt);
+				if (evt is AssistantMessageEvent message && evt.AgentId is null)
+					content = message.Data.Content;
+				if (evt is SessionErrorEvent failure)
+				{
+					error = failure.Data.Message;
+					done.TrySetException(new InvalidOperationException(error));
+				}
+				if (evt is SessionIdleEvent && evt.AgentId is null)
+					done.TrySetResult();
+			},
 		},
 	};
 	if (config.SystemPrompt is not null)
@@ -185,9 +191,9 @@ async Task<object> RunSdkAsync()
 			Mode = config.SystemPromptMode == "replace" ? SystemMessageMode.Replace : SystemMessageMode.Append,
 		};
 	if (config.SkillDirectory is not null)
-		sessionConfig.SkillDirectories = [config.SkillDirectory];
+		sessionConfig.Skills.Directories = [config.SkillDirectory];
 	if (config.McpCommand is not null)
-		sessionConfig.McpServers = new Dictionary<string, McpServerConfig>
+		sessionConfig.Mcp.Servers = new Dictionary<string, McpServerConfig>
 		{
 			["fixture"] = new McpStdioServerConfig
 			{
@@ -200,9 +206,12 @@ async Task<object> RunSdkAsync()
 	await File.WriteAllTextAsync(Path.Combine(config.EvidenceDirectory, "session-id.txt"), session.SessionId);
 	// These are diagnostic RPCs, not extra model calls. Experimental API usage is
 	// confined to the experiment; failures are recorded rather than hidden.
-#pragma warning disable GHCP001
+#pragma warning disable MCPSDK001
 	if (config.AgentContext is not null || config.RunningInInteractiveMode is not null)
-		await session.Rpc.Options.UpdateAsync(agentContext: config.AgentContext, runningInInteractiveMode: config.RunningInInteractiveMode, cancellationToken: timeout.Token);
+		await session.Rpc.Options.UpdateAsync(
+			agents: config.AgentContext is null ? null : new() { Context = config.AgentContext },
+			interaction: config.RunningInInteractiveMode is null ? null : new() { RunningInInteractiveMode = config.RunningInInteractiveMode },
+			cancellationToken: timeout.Token);
 	await CaptureAsync("initial-mode", async () => await session.Rpc.Mode.GetAsync(timeout.Token));
 	if (config.SessionMode is not null)
 		await session.Rpc.Mode.SetAsync(new SessionMode(config.SessionMode), cancellationToken: timeout.Token);
@@ -218,7 +227,7 @@ async Task<object> RunSdkAsync()
 		}
 		return new { status = "inspected", session.SessionId, runtime };
 	}
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 	try
 	{
 		await session.SendAsync(new MessageOptions { Prompt = config.Prompt }, timeout.Token);

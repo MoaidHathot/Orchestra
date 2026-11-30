@@ -1,11 +1,11 @@
 using System.Text.Json;
 using FluentAssertions;
 using Orchestra.Engine;
-using Rpc = GitHub.Copilot.Rpc;
+using Rpc = Microsoft.Copilot.Rpc;
 
 namespace Orchestra.Copilot.Tests;
 
-#pragma warning disable GHCP001
+#pragma warning disable MCPSDK001
 public sealed class DecisionAnswerTests
 {
 	private static DecisionRequest Request(params DecisionQuestion[] questions) =>
@@ -53,4 +53,4 @@ public sealed class DecisionAnswerTests
 		act.Should().Throw<InvalidDataException>();
 	}
 }
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001

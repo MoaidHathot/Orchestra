@@ -1,6 +1,6 @@
 using System.Text.Json;
 using System.Threading.Channels;
-using GitHub.Copilot;
+using Microsoft.Copilot;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Orchestra.Engine;
@@ -27,19 +27,11 @@ internal sealed partial class CopilotSessionHandler
 	private readonly Dictionary<string, string> _toolCallNames = [];
 	private readonly System.Text.StringBuilder _accumulatedContent = new();
 
-	/// <summary>
-	/// Currently-active sub-agent invocations in start order (latest active frame last).
-	/// This preserves the existing "current actor = most recently started active sub-agent"
-	/// fallback for SDK events that carry no <c>ParentToolCallId</c>, while also allowing
-	/// exact lifecycle correlation by <c>ToolCallId</c> for concurrent sibling completions.
-	/// </summary>
-	private readonly List<SubagentFrame> _activeSubagentFrames = [];
+	// Events identify the agent instance; lifecycle completions identify the spawning tool call.
+	private readonly Dictionary<string, ActorContext> _actorsByAgentId = [];
 	private readonly Dictionary<string, SubagentFrame> _activeSubagentFramesByToolCallId = [];
-
-	private readonly record struct SubagentFrame(
-		string ToolCallId,
-		string AgentName,
-		string? AgentDisplayName);
+	private readonly record struct SubagentFrame(string? AgentId, ActorContext Actor, ActorContext Parent);
+	private ActorContext _eventActor;
 
 	private string? _finalContent;
 	private readonly bool _autopilot;
@@ -181,6 +173,7 @@ internal sealed partial class CopilotSessionHandler
 			return;
 		}
 
+		_eventActor = ResolveActor(evt.AgentId);
 		switch (evt)
 		{
 			case SessionAutopilotStoppedEvent stopped when _autopilot:
@@ -270,11 +263,11 @@ internal sealed partial class CopilotSessionHandler
 				HandleInfo(info);
 				break;
 
-#pragma warning disable GHCP001 // SessionPermissionsChangedEvent is evaluation-only as of SDK 1.0.14.
+#pragma warning disable MCPSDK001 // SessionPermissionsChangedEvent is evaluation-only as of SDK 1.0.14.
 			case SessionPermissionsChangedEvent permissions:
 				HandleSessionPermissionsChanged(permissions);
 				break;
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 
 			case PermissionRequestedEvent permissionRequested:
 				HandlePermissionRequested(permissionRequested);
@@ -393,10 +386,10 @@ internal sealed partial class CopilotSessionHandler
 			case SamplingRequestedEvent:
 			case SessionAutopilotObjectiveChangedEvent:    // Autopilot mode — Orchestra does not use autopilot
 			case SessionBackgroundTasksChangedEvent:
-#pragma warning disable GHCP001 // SessionCanvas* events are experimental in the SDK; Orchestra deliberately ignores them (headless host, no IDE canvas UI).
+#pragma warning disable MCPSDK001 // SessionCanvas* events are experimental in the SDK; Orchestra deliberately ignores them (headless host, no IDE canvas UI).
 			case SessionCanvasOpenedEvent:                 // IDE canvas UI — N/A for headless host
 			case SessionCanvasRegistryChangedEvent:        // IDE canvas UI — N/A for headless host
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 			case SessionContextChangedEvent:
 			case SessionCustomNotificationEvent:           // Extension-defined notifications — none configured today
 			case SessionExtensionsAttachmentsPushedEvent:  // Extension attachments — N/A for orchestrated steps
@@ -414,7 +407,7 @@ internal sealed partial class CopilotSessionHandler
 			case SessionWorkspaceFileChangedEvent:
 			case SkillInvokedEvent:
 			case SystemMessageEvent:
-			case ToolExecutionPartialResultEvent:
+			case ToolShellOutputEvent:
 			case ToolExecutionProgressEvent:
 			case ToolUserRequestedEvent:
 			case UserInputCompletedEvent:
@@ -468,120 +461,27 @@ internal sealed partial class CopilotSessionHandler
 
 	// ── Actor attribution helpers ──
 
-	/// <summary>
-	/// The actor for events that carry no SDK <c>ParentToolCallId</c>: the most recently
-	/// started active sub-agent if any, otherwise the main agent.
-	/// </summary>
-	private ActorContext CurrentActor()
+	private ActorContext ResolveActor(string? agentId)
 	{
-		if (_activeSubagentFrames.Count == 0)
+		if (agentId is null)
 			return ActorContext.Main;
-
-		return CreateActorContext(_activeSubagentFrames[^1], _activeSubagentFrames.Count);
+		// A late child event (or one replayed without its start) must not be attributed to a sibling.
+		return _actorsByAgentId.TryGetValue(agentId, out var actor) ? actor : new ActorContext(agentId, agentId, null, 1);
 	}
 
-	/// <summary>
-	/// Resolves the actor for an event that may carry an SDK-supplied <paramref name="parentToolCallId"/>.
-	/// When the SDK pins the event to a specific active sub-agent frame we honor it (most precise).
-	/// When the pinned frame is no longer active we log a warning and fall back to the current actor.
-	/// </summary>
-	private ActorContext ResolveActor(string? parentToolCallId)
-	{
-		if (parentToolCallId is null)
-			return CurrentActor();
-
-		if (_activeSubagentFramesByToolCallId.TryGetValue(parentToolCallId, out var frame))
-		{
-			var depth = FindActiveSubagentDepth(parentToolCallId);
-			if (depth is not null)
-				return CreateActorContext(frame, depth.Value);
-		}
-
-		LogParentToolCallIdNotFound(parentToolCallId);
-		return CurrentActor();
-	}
-
-	// ── Obsolete-API isolation helpers ──
-	//
-	// The SDK marks these four ParentToolCallId properties obsolete (diagnostic id GHCP001 as of
-	// SDK 1.0.5; CS0618 in earlier versions) with "This member is deprecated and will be removed in
-	// a future version." SDK 1.0.5 introduces a first-class replacement lineage signal on the
-	// SessionEvent base — `AgentId` (the agent that produced the event) plus `ParentId` — so a
-	// future change can pin every streaming event to its sub-agent without this per-shape property.
-	// Migrating actor attribution onto AgentId/ParentId is tracked separately; until it lands we
-	// still read ParentToolCallId — it remains the signal that pins a streaming event to a specific
-	// sub-agent invocation when the active stack is ambiguous.
-	//
-	// The reads are isolated in these helpers so a future migration touches one place per data
-	// shape rather than every emission site.
-
-#pragma warning disable CS0618, GHCP001 // ParentToolCallId is obsolete (CS0618 before SDK 1.0.5, GHCP001 from 1.0.5).
-	private static string? ReadParentToolCallId(AssistantMessageDeltaData data) => data.ParentToolCallId;
-	private static string? ReadParentToolCallId(AssistantMessageData data) => data.ParentToolCallId;
-	private static string? ReadParentToolCallId(ToolExecutionStartData data) => data.ParentToolCallId;
-	private static string? ReadParentToolCallId(ToolExecutionCompleteData data) => data.ParentToolCallId;
-#pragma warning restore CS0618, GHCP001
-
-	private ActorContext CreateActorContext(SubagentFrame frame, int depth) => new(
-		AgentName: frame.AgentName,
-		AgentDisplayName: frame.AgentDisplayName,
-		ToolCallId: frame.ToolCallId,
-		Depth: depth);
-
-	private int? FindActiveSubagentDepth(string toolCallId)
-	{
-		for (var i = _activeSubagentFrames.Count - 1; i >= 0; i--)
-		{
-			if (_activeSubagentFrames[i].ToolCallId == toolCallId)
-				return i + 1;
-		}
-
-		return null;
-	}
-
-	private void ActivateSubagent(SubagentFrame frame)
-	{
-		if (_activeSubagentFramesByToolCallId.ContainsKey(frame.ToolCallId))
-		{
-			LogSubagentFrameReplaced(frame.ToolCallId, frame.AgentName);
-			DeactivateSubagent(frame.ToolCallId, warnIfMissing: false);
-		}
-
-		_activeSubagentFrames.Add(frame);
-		_activeSubagentFramesByToolCallId[frame.ToolCallId] = frame;
-		LogSubagentFrameActivated(frame.ToolCallId, frame.AgentName, _activeSubagentFrames.Count);
-	}
-
-	private void DeactivateSubagent(string? toolCallId, bool warnIfMissing = true)
+	private ActorContext DeactivateSubagent(string? toolCallId)
 	{
 		if (string.IsNullOrEmpty(toolCallId))
-			return;
-
-		var index = -1;
-		for (var i = _activeSubagentFrames.Count - 1; i >= 0; i--)
+			return ActorContext.Main;
+		if (!_activeSubagentFramesByToolCallId.Remove(toolCallId, out var frame))
 		{
-			if (_activeSubagentFrames[i].ToolCallId == toolCallId)
-			{
-				index = i;
-				break;
-			}
+			LogSubagentFrameMissing(toolCallId);
+			return ActorContext.Main;
 		}
-
-		var removedFromMap = _activeSubagentFramesByToolCallId.Remove(toolCallId, out var frame);
-		if (index >= 0)
-		{
-			frame = _activeSubagentFrames[index];
-			_activeSubagentFrames.RemoveAt(index);
-		}
-
-		if (!removedFromMap && index < 0)
-		{
-			if (warnIfMissing)
-				LogSubagentFrameMissing(toolCallId);
-			return;
-		}
-
-		LogSubagentFrameRemoved(toolCallId, frame.AgentName, _activeSubagentFrames.Count);
+		if (frame.AgentId is { } id && _actorsByAgentId.GetValueOrDefault(id).ToolCallId == toolCallId)
+			_actorsByAgentId.Remove(id);
+		LogSubagentFrameRemoved(toolCallId, frame.Actor.AgentName!, _activeSubagentFramesByToolCallId.Count);
+		return frame.Parent;
 	}
 
 	/// <summary>
@@ -590,7 +490,7 @@ internal sealed partial class CopilotSessionHandler
 	/// </summary>
 	private void EmitEvent(AgentEvent evt, ActorContext? actor = null)
 	{
-		var ctx = actor ?? CurrentActor();
+		var ctx = actor ?? _eventActor;
 		var stamped = new AgentEvent
 		{
 			Type = evt.Type,
@@ -692,12 +592,12 @@ internal sealed partial class CopilotSessionHandler
 		//   * Duration, TimeToFirstToken (renamed from TtftMs), and InterTokenLatency
 		//     are TimeSpan? instead of double?. We project Duration to seconds and
 		//     TimeToFirstToken to milliseconds to preserve the existing AgentUsage shape.
-		//   * Cost is decorated with the SDK's GHCP001 "evaluation-only" attribute;
+		//   * Cost is decorated with the SDK's MCPSDK001 "evaluation-only" attribute;
 		//     suppressed locally because the field is still wire-compatible with 0.3.0
 		//     and our consumers already treat it as best-effort.
-#pragma warning disable GHCP001 // AssistantUsageData.Cost is marked evaluation-only by the SDK
+#pragma warning disable MCPSDK001 // AssistantUsageData.Cost is marked evaluation-only by the SDK
 		var cost = usageEvt.Data.Cost;
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 		var durationSeconds = usageEvt.Data.Duration is { } d
 			? (double?)d.TotalSeconds
 			: null;
@@ -735,22 +635,19 @@ internal sealed partial class CopilotSessionHandler
 
 	private void HandleMessageDelta(AssistantMessageDeltaEvent delta)
 	{
-		var parent = ReadParentToolCallId(delta.Data);
-		if (delta.AgentId is null && parent is null)
+		if (delta.AgentId is null)
 			_accumulatedContent.Append(delta.Data.DeltaContent);
 		_currentTurnMessageDeltaCount++;
 		EmitEvent(new AgentEvent
 		{
 			Type = AgentEventType.MessageDelta,
 			Content = delta.Data.DeltaContent,
-		}, ResolveMessageActor(delta.AgentId, parent));
+		});
 	}
 
 	private void HandleReasoningDelta(AssistantReasoningDeltaEvent reasoningDelta)
 	{
 		_currentTurnReasoningDeltaCount++;
-		// Reasoning deltas have no SDK linkage to the originating sub-agent;
-		// the active sub-agent stack is the only attribution signal available.
 		EmitEvent(new AgentEvent
 		{
 			Type = AgentEventType.ReasoningDelta,
@@ -760,8 +657,7 @@ internal sealed partial class CopilotSessionHandler
 
 	private void HandleMessage(AssistantMessageEvent msg)
 	{
-		var parent = ReadParentToolCallId(msg.Data);
-		if (msg.AgentId is null && parent is null)
+		if (msg.AgentId is null)
 			_finalContent = msg.Data.Content;
 		EmitEvent(new AgentEvent
 		{
@@ -774,22 +670,11 @@ internal sealed partial class CopilotSessionHandler
 			MessageOutputTokens = msg.Data.OutputTokens,
 			MessageRequestId = msg.Data.RequestId,
 			MessageTurnId = msg.Data.TurnId,
-		}, ResolveMessageActor(msg.AgentId, parent));
-	}
-
-	private ActorContext ResolveMessageActor(string? agentId, string? parentToolCallId)
-	{
-		if (agentId is null && parentToolCallId is null)
-			return ActorContext.Main;
-		if (agentId is not null && parentToolCallId is null)
-			return new ActorContext(agentId, agentId, null, 1);
-		var actor = ResolveActor(parentToolCallId);
-		return actor.IsMain ? new ActorContext(agentId, agentId, parentToolCallId, 1) : actor;
+		});
 	}
 
 	private void HandleReasoning(AssistantReasoningEvent reasoning)
 	{
-		// Same SDK gap as ReasoningDelta — fall back to the stack.
 		EmitEvent(new AgentEvent
 		{
 			Type = AgentEventType.Reasoning,
@@ -824,7 +709,7 @@ internal sealed partial class CopilotSessionHandler
 			ToolExecutionModel = toolStart.Data.Model,
 			ToolExecutionTurnId = toolStart.Data.TurnId,
 			ToolDisplayVerbatim = toolStart.Data.DisplayVerbatim,
-		}, ResolveActor(ReadParentToolCallId(toolStart.Data)));
+		});
 	}
 
 	private void HandleToolExecutionComplete(ToolExecutionCompleteEvent toolComplete)
@@ -850,7 +735,7 @@ internal sealed partial class CopilotSessionHandler
 			ToolExecutionTurnId = toolComplete.Data.TurnId,
 			ToolSandboxed = toolComplete.Data.Sandboxed,
 			ToolDescription = toolComplete.Data.ToolDescription?.Description,
-		}, ResolveActor(ReadParentToolCallId(toolComplete.Data)));
+		});
 	}
 
 	private void HandleSubagentSelected(SubagentSelectedEvent subagentSelected)
@@ -869,15 +754,21 @@ internal sealed partial class CopilotSessionHandler
 	{
 		// Stamp the SubagentStarted event with the *parent* actor (the one delegating)
 		// so the Portal can place the sub-agent card inside the parent's timeline.
-		var parentActor = CurrentActor();
+		var parentActor = ResolveActor(subagentStarted.Data.ParentId);
 
 		var toolCallId = subagentStarted.Data.ToolCallId;
 		if (!string.IsNullOrEmpty(toolCallId))
 		{
-			ActivateSubagent(new SubagentFrame(
-				ToolCallId: toolCallId,
-				AgentName: subagentStarted.Data.AgentName,
-				AgentDisplayName: subagentStarted.Data.AgentDisplayName));
+			if (_activeSubagentFramesByToolCallId.ContainsKey(toolCallId))
+			{
+				LogSubagentFrameReplaced(toolCallId, subagentStarted.Data.AgentName);
+				DeactivateSubagent(toolCallId);
+			}
+			var actor = new ActorContext(subagentStarted.Data.AgentName, subagentStarted.Data.AgentDisplayName, toolCallId, parentActor.Depth + 1);
+			_activeSubagentFramesByToolCallId[toolCallId] = new SubagentFrame(subagentStarted.AgentId, actor, parentActor);
+			if (subagentStarted.AgentId is { } id)
+				_actorsByAgentId[id] = actor;
+			LogSubagentFrameActivated(toolCallId, subagentStarted.Data.AgentName, actor.Depth);
 		}
 
 		EmitEvent(new AgentEvent
@@ -893,22 +784,20 @@ internal sealed partial class CopilotSessionHandler
 	private void HandleSubagentCompleted(SubagentCompletedEvent subagentCompleted)
 	{
 		var toolCallId = subagentCompleted.Data.ToolCallId;
-		DeactivateSubagent(toolCallId);
-
-		// After popping, the current actor is the parent — emit accordingly.
+		var parent = DeactivateSubagent(toolCallId);
 		EmitEvent(new AgentEvent
 		{
 			Type = AgentEventType.SubagentCompleted,
 			ToolCallId = toolCallId,
 			SubagentName = subagentCompleted.Data.AgentName,
 			SubagentDisplayName = subagentCompleted.Data.AgentDisplayName,
-		});
+		}, parent);
 	}
 
 	private void HandleSubagentFailed(SubagentFailedEvent subagentFailed)
 	{
 		var toolCallId = subagentFailed.Data.ToolCallId;
-		DeactivateSubagent(toolCallId);
+		var parent = DeactivateSubagent(toolCallId);
 
 		EmitEvent(new AgentEvent
 		{
@@ -917,14 +806,12 @@ internal sealed partial class CopilotSessionHandler
 			SubagentName = subagentFailed.Data.AgentName,
 			SubagentDisplayName = subagentFailed.Data.AgentDisplayName,
 			ErrorMessage = subagentFailed.Data.Error,
-		});
+		}, parent);
 	}
 
 	private void HandleSubagentDeselected()
 	{
-		// Deselected is a parent-side signal that the sub-agent was dismissed without
-		// a matching Started/Completed pair (e.g. permission denied). It does NOT pop
-		// the stack — only Completed/Failed do.
+		// Deselection is not a completion; only Completed/Failed retire an invocation.
 		EmitEvent(new AgentEvent
 		{
 			Type = AgentEventType.SubagentDeselected,
@@ -970,7 +857,7 @@ internal sealed partial class CopilotSessionHandler
 	// Every other transition (AllowAll -> gated, or Manual <-> Assisted) goes through the
 	// Info channel as an audit breadcrumb, and the no-op case (mode unchanged) is dropped
 	// to keep noise out of the trace.
-#pragma warning disable GHCP001 // SessionPermissionsChangedEvent / PermissionMode are evaluation-only as of SDK 1.0.14.
+#pragma warning disable MCPSDK001 // SessionPermissionsChangedEvent / PermissionMode are evaluation-only as of SDK 1.0.14.
 	private void HandleSessionPermissionsChanged(SessionPermissionsChangedEvent permissions)
 	{
 		var current = permissions.Data.Mode;
@@ -988,7 +875,7 @@ internal sealed partial class CopilotSessionHandler
 		var currentLabel = DescribePermissionMode(current);
 		LogSessionPermissionsChanged(previousLabel, currentLabel);
 
-		if (current == GitHub.Copilot.PermissionMode.AllowAll)
+		if (current == Microsoft.Copilot.PermissionMode.AllowAll)
 		{
 			// -> AllowAll: "always allow" was just enabled mid-session. This is the
 			// security-relevant transition — every subsequent tool call (including
@@ -1021,9 +908,9 @@ internal sealed partial class CopilotSessionHandler
 		}
 	}
 
-	private static string DescribePermissionMode(GitHub.Copilot.PermissionMode? mode)
+	private static string DescribePermissionMode(Microsoft.Copilot.PermissionMode? mode)
 		=> mode is { } value ? value.Value : "(unset)";
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 
 	// SDK 1.0.0 per-call permission gate: every side-effectful action (read, write,
 	// shell, url, mcp, memory, custom tool, hook, extension management) fires
@@ -1084,7 +971,7 @@ internal sealed partial class CopilotSessionHandler
 			PermissionRequestCustomTool customTool => ("customTool", customTool.ToolName, customTool.ToolCallId),
 			PermissionRequestHook hook => ("hook", hook.ToolName, hook.ToolCallId),
 			PermissionRequestExtensionManagement extMgmt => ("extensionManagement", FormatExtensionMgmtTarget(extMgmt.ExtensionName, extMgmt.Operation), extMgmt.ToolCallId),
-			PermissionRequestExtensionPermissionAccess extAccess => ("extensionPermissionAccess", extAccess.ExtensionName, extAccess.ToolCallId),
+			PermissionRequestExtensionLaunch launch => ("extensionPermissionAccess", launch.ExtensionName, launch.ToolCallId),
 			_ => ("unknown", null, null),
 		};
 	}
@@ -1567,7 +1454,7 @@ internal sealed partial class CopilotSessionHandler
 	/// downstream consumers can distinguish "no data" from "zero".
 	/// </summary>
 	/// <remarks>
-	/// SDK 1.0.0 marks several billing-related fields with the GHCP001 "evaluation-only"
+	/// SDK 1.0.0 marks several billing-related fields with the MCPSDK001 "evaluation-only"
 	/// diagnostic (<c>SessionShutdownData.TotalNanoAiu</c>,
 	/// <c>ShutdownModelMetric.TotalNanoAiu</c>, <c>ShutdownModelMetricRequests.Count</c>,
 	/// <c>ShutdownModelMetricRequests.Cost</c>). They are wire-compatible with 0.3.0's
@@ -1593,7 +1480,7 @@ internal sealed partial class CopilotSessionHandler
 			{
 				if (metric is null)
 					continue;
-#pragma warning disable GHCP001 // ShutdownModelMetric.TotalNanoAiu / Requests.* are evaluation-only
+#pragma warning disable MCPSDK001 // ShutdownModelMetric.TotalNanoAiu / Requests.* are evaluation-only
 				projected[model] = new AgentShutdownModelMetric
 				{
 					TotalNanoAiu = metric.TotalNanoAiu,
@@ -1609,14 +1496,14 @@ internal sealed partial class CopilotSessionHandler
 							ReasoningTokens: u.ReasoningTokens)
 						: null,
 				};
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 			}
 			modelMetrics = projected;
 		}
 
-#pragma warning disable GHCP001 // SessionShutdownData.TotalNanoAiu is evaluation-only
+#pragma warning disable MCPSDK001 // SessionShutdownData.TotalNanoAiu is evaluation-only
 		var totalNanoAiu = data.TotalNanoAiu;
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 
 		return new AgentSessionShutdownSummary
 		{
@@ -1844,8 +1731,8 @@ internal sealed partial class CopilotSessionHandler
 	[LoggerMessage(
 		EventId = 4,
 		Level = LogLevel.Debug,
-		Message = "Sub-agent frame removed: toolCallId={ToolCallId} agent={AgentName} remainingDepth={RemainingDepth}")]
-	private partial void LogSubagentFrameRemoved(string toolCallId, string agentName, int remainingDepth);
+		Message = "Sub-agent frame removed: toolCallId={ToolCallId} agent={AgentName} activeFrames={ActiveFrames}")]
+	private partial void LogSubagentFrameRemoved(string toolCallId, string agentName, int activeFrames);
 
 	[LoggerMessage(
 		EventId = 5,
@@ -1858,12 +1745,6 @@ internal sealed partial class CopilotSessionHandler
 		Level = LogLevel.Warning,
 		Message = "Sub-agent completion for unknown toolCallId={ToolCallId}. Active frames left intact (event predates a SubagentStarted, or was already removed).")]
 	private partial void LogSubagentFrameMissing(string toolCallId);
-
-	[LoggerMessage(
-		EventId = 7,
-		Level = LogLevel.Warning,
-		Message = "SDK ParentToolCallId={ParentToolCallId} not found in active sub-agent frames; falling back to current actor.")]
-	private partial void LogParentToolCallIdNotFound(string parentToolCallId);
 
 	// EventId 8: per-turn accumulator (Phase 3.1). Information-level so a long-running
 	// turn is visible in default-verbosity host logs without enabling Debug.

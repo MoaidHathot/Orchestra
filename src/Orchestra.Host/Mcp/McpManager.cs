@@ -22,7 +22,7 @@ namespace Orchestra.Host.Mcp;
 /// across steps. Steps that reference global MCPs have their configurations
 /// transparently replaced with a <see cref="RemoteMcp"/> pointing to that server's route.
 /// </summary>
-public partial class McpManager : IMcpResolver, IAsyncDisposable
+public partial class McpManager : IMcpResolver, IMcpStepAdmission, IAsyncDisposable
 {
 	/// <summary>
 	/// Effective "no transport timeout" value used when
@@ -80,10 +80,15 @@ public partial class McpManager : IMcpResolver, IAsyncDisposable
 	private bool _initialized;
 	private bool _stopped;
 
-	public McpManager(ILogger<McpManager> logger, McpServerOptions? mcpServerOptions = null)
+	private readonly AuthenticationInbox? _inbox;
+	private readonly EntraMcpCredentials _credentials;
+	public McpManager(ILogger<McpManager> logger, McpServerOptions? mcpServerOptions = null,
+		AuthenticationInbox? inbox = null, EntraMcpCredentials? credentials = null)
 	{
 		_logger = logger;
 		_mcpServerOptions = mcpServerOptions ?? new McpServerOptions();
+		_inbox = inbox;
+		_credentials = credentials ?? new();
 	}
 
 	/// <summary>
@@ -919,12 +924,12 @@ public partial class McpManager : IMcpResolver, IAsyncDisposable
 
 					case RemoteMcp remote:
 						EntraMcpAuth.ValidateManagedConnection(remote);
-						var serverBuilder = proxy.AddHttpServer(mcp.Name, remote.Endpoint)
+						var serverBuilder = proxy.AddHttpServer(mcp.Name, TransportEndpoint(remote))
 							.WithTitle(mcp.Name)
 							.WithDeferConnection();
 						if (remote.Auth is {} auth)
 						{
-							var credential = new EntraMcpCredentials().OpenSilent(remote);
+							var credential = _credentials.OpenForProxy(remote, _inbox);
 							serverBuilder.WithBackendAuth(BackendAuthType.AzureDefaultCredential, ad =>
 							{
 								ad.TokenCredential = credential;
@@ -953,12 +958,19 @@ public partial class McpManager : IMcpResolver, IAsyncDisposable
 		// Register the unified MCP server with SDK proxy handlers.
 		// In SDK 1.14.0+, WithSdkProxyHandlers() is route-aware: on per-server
 		// routes it delegates to SingleServerProxy for tool isolation.
-		builder.Services
+		var mcpBuilder = builder.Services
 			.AddMcpServer()
 			.WithHttpTransport()
 			.WithSdkProxyHandlers();
+		if (_inbox is not null && globalMcps.OfType<RemoteMcp>().Any(m => m.Auth?.ApprovalInbox == true))
+			mcpBuilder.WithRequestFilters(filters => filters.AddCallToolFilter(next => async (request, ct) =>
+			{
+				using var operation = _inbox.EnterTool(request.Params?.Name);
+				return await next(request, ct);
+			}));
 
 		_proxyApp = builder.Build();
+		GuardReviewedRoutes(_proxyApp, globalMcps);
 		// The SDK's default AllowList compares names case-insensitively. MCP tools and our invoke gate are exact-case.
 		var config = _proxyApp.Services.GetRequiredService<ProxyConfiguration>();
 		foreach (var remote in globalMcps.OfType<RemoteMcp>().Where(r => r.AllowedTools is not null))
@@ -978,6 +990,9 @@ public partial class McpManager : IMcpResolver, IAsyncDisposable
 
 		LogProxyReady(_proxyPort);
 	}
+
+	// The transport destination is never selected by a workflow or an inbox response.
+	internal virtual string TransportEndpoint(RemoteMcp definition) => definition.Endpoint;
 
 	private async Task ValidateBackendsAsync(
 		WebApplication app,

@@ -1,6 +1,6 @@
 using System.Threading.Channels;
 using FluentAssertions;
-using GitHub.Copilot;
+using Microsoft.Copilot;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -12,9 +12,7 @@ namespace Orchestra.Copilot.Tests;
 /// Tests covering the actor-attribution behaviour added to <see cref="CopilotSessionHandler"/>:
 /// every emitted <see cref="AgentEvent"/> must carry an <see cref="ActorContext"/> identifying
 /// whether the main agent or a specific sub-agent invocation produced it. Attribution is
-/// driven by the SDK's <c>ParentToolCallId</c> field when available, otherwise by an internal
-/// sub-agent stack pushed by <c>SubagentStartedEvent</c> and popped by
-/// <c>SubagentCompletedEvent</c>/<c>SubagentFailedEvent</c>.
+/// driven by the SDK event envelope's agent ID, correlated with the spawning tool call.
 /// </summary>
 public class CopilotSessionHandlerActorContextTests
 {
@@ -44,32 +42,29 @@ public class CopilotSessionHandlerActorContextTests
 		return events;
 	}
 
-	private static AssistantMessageDeltaEvent MessageDelta(string content, string? parentToolCallId = null) => new()
+	private static AssistantMessageDeltaEvent MessageDelta(string content, string? agentId = null) => new()
 	{
+		AgentId = agentId,
 		Data = new AssistantMessageDeltaData
 		{
 			MessageId = "msg-id",
 			DeltaContent = content,
-#pragma warning disable CS0618, GHCP001 // ParentToolCallId obsolete (CS0618 pre-1.0.5, GHCP001 from 1.0.5); replacement is SessionEvent.AgentId/ParentId. See CopilotSessionHandler.cs isolation helpers.
-			ParentToolCallId = parentToolCallId!,
-#pragma warning restore CS0618, GHCP001
 		},
 	};
 
-	private static AssistantMessageEvent Message(string content, string? parentToolCallId = null) => new()
+	private static AssistantMessageEvent Message(string content, string? agentId = null) => new()
 	{
+		AgentId = agentId,
 		Data = new AssistantMessageData
 		{
 			MessageId = "msg-id",
 			Content = content,
-#pragma warning disable CS0618, GHCP001 // ParentToolCallId obsolete (CS0618 pre-1.0.5, GHCP001 from 1.0.5); replacement is SessionEvent.AgentId/ParentId. See CopilotSessionHandler.cs isolation helpers.
-			ParentToolCallId = parentToolCallId!,
-#pragma warning restore CS0618, GHCP001
 		},
 	};
 
-	private static AssistantReasoningDeltaEvent ReasoningDelta(string content) => new()
+	private static AssistantReasoningDeltaEvent ReasoningDelta(string content, string? agentId = null) => new()
 	{
+		AgentId = agentId,
 		Data = new AssistantReasoningDeltaData
 		{
 			ReasoningId = "r-id",
@@ -77,8 +72,9 @@ public class CopilotSessionHandlerActorContextTests
 		},
 	};
 
-	private static AssistantReasoningEvent Reasoning(string content) => new()
+	private static AssistantReasoningEvent Reasoning(string content, string? agentId = null) => new()
 	{
+		AgentId = agentId,
 		Data = new AssistantReasoningData
 		{
 			ReasoningId = "r-id",
@@ -86,34 +82,32 @@ public class CopilotSessionHandlerActorContextTests
 		},
 	};
 
-	private static ToolExecutionStartEvent ToolStart(string toolCallId, string toolName, string? parentToolCallId = null) => new()
+	private static ToolExecutionStartEvent ToolStart(string toolCallId, string toolName, string? agentId = null) => new()
 	{
+		AgentId = agentId,
 		Data = new ToolExecutionStartData
 		{
 			ToolCallId = toolCallId,
 			ToolName = toolName,
-#pragma warning disable CS0618, GHCP001 // ParentToolCallId obsolete (CS0618 pre-1.0.5, GHCP001 from 1.0.5); replacement is SessionEvent.AgentId/ParentId. See CopilotSessionHandler.cs isolation helpers.
-			ParentToolCallId = parentToolCallId!,
-#pragma warning restore CS0618, GHCP001
 		},
 	};
 
-	private static ToolExecutionCompleteEvent ToolComplete(string toolCallId, string? parentToolCallId = null) => new()
+	private static ToolExecutionCompleteEvent ToolComplete(string toolCallId, string? agentId = null) => new()
 	{
+		AgentId = agentId,
 		Data = new ToolExecutionCompleteData
 		{
 			ToolCallId = toolCallId,
 			Success = true,
-#pragma warning disable CS0618, GHCP001 // ParentToolCallId obsolete (CS0618 pre-1.0.5, GHCP001 from 1.0.5); replacement is SessionEvent.AgentId/ParentId. See CopilotSessionHandler.cs isolation helpers.
-			ParentToolCallId = parentToolCallId!,
-#pragma warning restore CS0618, GHCP001
 		},
 	};
 
-	private static SubagentStartedEvent SubagentStarted(string toolCallId, string agentName, string? displayName = null) => new()
+	private static SubagentStartedEvent SubagentStarted(string toolCallId, string agentName, string? displayName = null, string? parentId = null) => new()
 	{
+		AgentId = "agent-" + toolCallId,
 		Data = new SubagentStartedData
 		{
+			ParentId = parentId,
 			ToolCallId = toolCallId,
 			AgentName = agentName,
 			AgentDisplayName = displayName!,
@@ -168,16 +162,16 @@ public class CopilotSessionHandlerActorContextTests
 		});
 	}
 
-	// ── Single-sub-agent attribution via the stack ────────────────────────────
+	// ── Single-sub-agent attribution ─────────────────────────────────────────
 
 	[Fact]
 	public void EventsBetweenStartAndComplete_AreAttributedToSubagent()
 	{
 		_handler.HandleEvent(SubagentStarted("sub-1", "researcher", "Researcher"));
-		_handler.HandleEvent(MessageDelta("partial answer", parentToolCallId: "sub-1"));
-		_handler.HandleEvent(ReasoningDelta("inner thought"));
-		_handler.HandleEvent(ToolStart("inner-call", "search"));
-		_handler.HandleEvent(ToolComplete("inner-call"));
+		_handler.HandleEvent(MessageDelta("partial answer", "agent-sub-1"));
+		_handler.HandleEvent(ReasoningDelta("inner thought", "agent-sub-1"));
+		_handler.HandleEvent(ToolStart("inner-call", "search", "agent-sub-1"));
+		_handler.HandleEvent(ToolComplete("inner-call", "agent-sub-1"));
 		_handler.HandleEvent(SubagentCompleted("sub-1", "researcher"));
 
 		var events = DrainChannel();
@@ -220,45 +214,40 @@ public class CopilotSessionHandlerActorContextTests
 		events.Last().Actor.IsMain.Should().BeTrue();
 	}
 
-	// ── SDK ParentToolCallId honored ──────────────────────────────────────────
+	// ── SDK envelope attribution ──────────────────────────────────────────────
 
 	[Fact]
-	public void ParentToolCallId_OnDelta_PinsToMatchingFrame()
+	public void AgentId_OnDelta_PinsToMatchingSibling()
 	{
-		// Two sub-agents active simultaneously. Without ParentToolCallId both would
-		// be attributed to the top-of-stack ("inner"). With it, deltas can be pinned
-		// to the outer frame.
 		_handler.HandleEvent(SubagentStarted("outer", "outer-agent"));
 		_handler.HandleEvent(SubagentStarted("inner", "inner-agent"));
 
-		_handler.HandleEvent(MessageDelta("from inner", parentToolCallId: "inner"));
-		_handler.HandleEvent(MessageDelta("from outer", parentToolCallId: "outer"));
-		_handler.HandleEvent(MessageDelta("also inner", parentToolCallId: "inner"));
+		_handler.HandleEvent(MessageDelta("from inner", "agent-inner"));
+		_handler.HandleEvent(MessageDelta("from outer", "agent-outer"));
+		_handler.HandleEvent(MessageDelta("from root"));
 
 		var deltas = DrainChannel().Where(e => e.Type == AgentEventType.MessageDelta).ToList();
 		deltas[0].ActorAgentName.Should().Be("inner-agent");
-		deltas[0].ActorDepth.Should().Be(2);
+		deltas[0].ActorDepth.Should().Be(1);
 
 		deltas[1].ActorAgentName.Should().Be("outer-agent");
 		deltas[1].ActorDepth.Should().Be(1);
 
-		deltas[2].ActorAgentName.Should().Be("inner-agent");
-		deltas[2].ActorDepth.Should().Be(2);
+		deltas[2].Actor.IsMain.Should().BeTrue();
+		_handler.FinalContent.Should().Be("from root");
 	}
 
 	[Fact]
-	public void ParentToolCallId_NotInStack_FallsBackToCurrentTop_AndWarns()
+	public void UntrackedChildMessage_DoesNotBorrowAnotherActorsIdentityOrReplaceRootContent()
 	{
 		_handler.HandleEvent(SubagentStarted("sub-1", "researcher"));
-		_handler.HandleEvent(MessageDelta("delta", parentToolCallId: "ghost"));
+		_handler.HandleEvent(Message("root result"));
+		_handler.HandleEvent(Message("late child result", "ghost"));
 
-		var delta = DrainChannel().Last(e => e.Type == AgentEventType.MessageDelta);
-		// Falls back to current top of stack.
-		delta.ActorAgentName.Should().Be("researcher");
-
-		_logger.Entries.Should().Contain(e =>
-			e.Level == LogLevel.Warning &&
-			e.Message.Contains("ghost", StringComparison.Ordinal));
+		var message = DrainChannel().Last();
+		message.ActorAgentName.Should().Be("ghost");
+		message.ActorToolCallId.Should().BeNull();
+		_handler.FinalContent.Should().Be("root result");
 	}
 
 	// ── Nested sub-agents ──────────────────────────────────────────────────────
@@ -267,12 +256,12 @@ public class CopilotSessionHandlerActorContextTests
 	public void NestedSubagents_ReportCorrectDepthAndPopOrder()
 	{
 		_handler.HandleEvent(SubagentStarted("outer", "outer-agent"));
-		_handler.HandleEvent(MessageDelta("at depth 1", parentToolCallId: "outer"));
-		_handler.HandleEvent(SubagentStarted("inner", "inner-agent"));
-		_handler.HandleEvent(MessageDelta("at depth 2", parentToolCallId: "inner"));
-		_handler.HandleEvent(ReasoningDelta("inner thinking"));
+		_handler.HandleEvent(MessageDelta("at depth 1", "agent-outer"));
+		_handler.HandleEvent(SubagentStarted("inner", "inner-agent", parentId: "agent-outer"));
+		_handler.HandleEvent(MessageDelta("at depth 2", "agent-inner"));
+		_handler.HandleEvent(ReasoningDelta("inner thinking", "agent-inner"));
 		_handler.HandleEvent(SubagentCompleted("inner", "inner-agent"));
-		_handler.HandleEvent(MessageDelta("back at depth 1", parentToolCallId: "outer"));
+		_handler.HandleEvent(MessageDelta("back at depth 1", "agent-outer"));
 		_handler.HandleEvent(SubagentCompleted("outer", "outer-agent"));
 		_handler.HandleEvent(MessageDelta("back at main"));
 
@@ -304,15 +293,13 @@ public class CopilotSessionHandlerActorContextTests
 		_handler.HandleEvent(SubagentStarted("inner", "inner-agent"));
 
 		// Complete the earlier sibling first. This is normal for parallel sub-agents,
-		// so the handler should remove that frame without warning and leave the latest
-		// active sibling as the fallback current actor.
+		// so the handler should remove only its frame.
 		_handler.HandleEvent(SubagentCompleted("outer", "outer-agent"));
 
-		_handler.HandleEvent(MessageDelta("after weird pop", parentToolCallId: "inner"));
+		_handler.HandleEvent(MessageDelta("sibling still active", "agent-inner"));
 
 		var delta = DrainChannel().Last(e => e.Type == AgentEventType.MessageDelta);
 		delta.ActorAgentName.Should().Be("inner-agent");
-		// Depth reported is the index+1 of the surviving frame; with one frame left it must be 1.
 		delta.ActorDepth.Should().Be(1);
 
 		_logger.Entries.Should().NotContain(e => e.Level == LogLevel.Warning);
@@ -323,7 +310,7 @@ public class CopilotSessionHandlerActorContextTests
 	{
 		_handler.HandleEvent(SubagentStarted("sub-1", "researcher"));
 		_handler.HandleEvent(SubagentCompleted("ghost", "phantom"));
-		_handler.HandleEvent(MessageDelta("still inside researcher", parentToolCallId: "sub-1"));
+		_handler.HandleEvent(MessageDelta("still inside researcher", "agent-sub-1"));
 
 		var delta = DrainChannel().Last(e => e.Type == AgentEventType.MessageDelta);
 		delta.ActorAgentName.Should().Be("researcher");
@@ -340,7 +327,7 @@ public class CopilotSessionHandlerActorContextTests
 	{
 		_handler.HandleEvent(SubagentStarted("sub-1", "researcher"));
 		_handler.HandleEvent(SubagentDeselected());
-		_handler.HandleEvent(MessageDelta("still inside researcher", parentToolCallId: "sub-1"));
+		_handler.HandleEvent(MessageDelta("still inside researcher", "agent-sub-1"));
 
 		var delta = DrainChannel().Last(e => e.Type == AgentEventType.MessageDelta);
 		delta.ActorAgentName.Should().Be("researcher");
@@ -365,14 +352,14 @@ public class CopilotSessionHandlerActorContextTests
 		delta.Actor.IsMain.Should().BeTrue();
 	}
 
-	// ── Reasoning attribution falls back to stack only ────────────────────────
+	// ── Reasoning attribution ─────────────────────────────────────────────────
 
 	[Fact]
-	public void ReasoningEvents_AreAttributedViaStackOnly()
+	public void ReasoningEvents_AreAttributedViaAgentId()
 	{
 		_handler.HandleEvent(SubagentStarted("sub-1", "researcher"));
-		_handler.HandleEvent(Reasoning("complete reasoning"));
-		_handler.HandleEvent(ReasoningDelta("partial"));
+		_handler.HandleEvent(Reasoning("complete reasoning", "agent-sub-1"));
+		_handler.HandleEvent(ReasoningDelta("partial", "agent-sub-1"));
 
 		var reasoningEvents = DrainChannel()
 			.Where(e => e.Type is AgentEventType.Reasoning or AgentEventType.ReasoningDelta)

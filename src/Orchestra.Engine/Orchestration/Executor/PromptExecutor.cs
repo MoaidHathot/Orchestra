@@ -268,6 +268,35 @@ public partial class PromptExecutor : Executor<PromptOrchestrationStep>
 		var resolvedMcps = step.Mcps
 			.Select(m => TemplateResolver.ResolveStaticMcp(m, context.Parameters, context, step.DependsOn, step))
 			.ToArray();
+		var resolvedSubagents = ResolveSubagentMcps(step.Subagents, context, step.DependsOn, step);
+		McpStepLease? admission = null;
+		try
+		{
+			Mcp[] requested = [.. resolvedMcps, .. resolvedSubagents.SelectMany(s => s.Mcps)];
+			var enrolled = requested.Any(m => m is RemoteMcp { Auth.ApprovalInbox: true });
+			if (_mcpResolver is IMcpStepAdmission gate)
+			{
+				enrolled |= gate.RequiresToolIsolation(requested);
+				if (enrolled && !_providerRegistry.Resolve(step.Provider ?? context.DefaultProvider).GetCapabilities().AvailableTools)
+					throw new McpAdmissionException($"Provider '{configuredProvider}' cannot enforce the managed MCP tool allowlist.");
+				var info = context.OrchestrationInfo;
+				var requester = new McpStepRequester(info.Name, info.Version, info.RunId, step.Name,
+					context.PlanRun?.TriggeredBy ?? "manual", step.McpPurpose ?? $"Use the MCP connections declared by step '{step.Name}'.",
+					info.SourcePath, context.DefinitionHash);
+				admission = await gate.AdmitAsync(requester, requested, cancellationToken);
+			}
+			if (enrolled && admission?.AvailableTools is null)
+			{
+				admission?.Dispose();
+				throw new McpAdmissionException("An enrolled MCP requires admission by its owning Orchestra host.");
+			}
+		}
+		catch (McpAdmissionException ex)
+		{
+			_reporter.ReportStepError(step.Name, ex.Message);
+			return ExecutionResult.Failed(ex.Message, rawDependencyOutputs, errorCategory: StepErrorCategory.McpAdmission);
+		}
+		using var lease = admission;
 
 		// Replace globally shared MCPs with remote proxy endpoints, and stamp parent-execution
 		// headers on remote MCPs that target Orchestra's own server endpoints. The headers let
@@ -283,9 +312,15 @@ public partial class PromptExecutor : Executor<PromptOrchestrationStep>
 				StepName = step.Name,
 				RootExecutionId = context.RootExecutionId,
 			};
-			resolvedMcps = _mcpResolver.Resolve(resolvedMcps, parentAnnotation);
+			Mcp[] Resolve(Mcp[] servers)
+			{
+				var routes = _mcpResolver.Resolve(servers, parentAnnotation);
+				return lease is null ? routes : routes.Select(lease.Bind).ToArray();
+			}
+			resolvedMcps = Resolve(resolvedMcps);
+			foreach (var subagent in resolvedSubagents.Where(s => s.Mcps.Length > 0))
+				subagent.Mcps = Resolve(subagent.Mcps);
 		}
-		var resolvedSubagents = ResolveSubagentMcps(step.Subagents, context, step.DependsOn, step);
 
 		// Build MCP server descriptions for trace diagnostics (using resolved values)
 		var mcpServerDescriptions = BuildMcpServerDescriptions(resolvedMcps);
@@ -333,9 +368,13 @@ public partial class PromptExecutor : Executor<PromptOrchestrationStep>
 		{
 			try
 			{
-				var toolCounts = await _mcpResolver
-					.GetGlobalMcpToolCountsAsync(resolvedMcps.Select(m => m.Name), cancellationToken)
-					.ConfigureAwait(false);
+				var toolCounts = new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase);
+				if (lease is not null)
+					foreach (var pair in lease.ToolCounts) toolCounts[pair.Key] = pair.Value;
+				var remaining = resolvedMcps.Select(m => m.Name).Where(n => !toolCounts.ContainsKey(n)).ToArray();
+				if (remaining.Length > 0)
+					foreach (var pair in await _mcpResolver.GetGlobalMcpToolCountsAsync(remaining, cancellationToken))
+						toolCounts[pair.Key] = pair.Value;
 				eventProcessor.ApplyMcpToolCounts(toolCounts);
 
 				// Pre-LLM fail-fast: only count zero-tool MCPs that the step explicitly
@@ -448,6 +487,7 @@ public partial class PromptExecutor : Executor<PromptOrchestrationStep>
 				CapturePlans = capturePlans,
 				SystemPrompt = resolvedSystemPrompt,
 				Mcps = resolvedMcps,
+				AvailableTools = lease?.AvailableTools is { } approved ? [.. approved, .. engineTools.Select(t => $"custom:{t.Name}")] : null,
 				Subagents = resolvedSubagents,
 				ReasoningLevel = step.ReasoningLevel ?? context.DefaultReasoningLevel,
 				ReasoningSummary = step.ReasoningSummary,
@@ -545,6 +585,8 @@ public partial class PromptExecutor : Executor<PromptOrchestrationStep>
 			await eventProcessor.ProcessEventsAsync(task, linkedCts.Token);
 
 			var result = await task.GetResultAsync();
+			if (lease?.Failure is { } authFailure)
+				return AdmissionFailure(authFailure);
 
 			// Check if any required MCP servers failed to start OR were Connected with
 			// zero tools. When MCP servers fail (or expose no tools) the LLM runs without
@@ -794,6 +836,7 @@ public partial class PromptExecutor : Executor<PromptOrchestrationStep>
 		catch (Exception ex)
 		{
 			// Build partial trace even on failure
+			if (lease?.Failure is { } authFailure) return AdmissionFailure(authFailure);
 			var trace = eventProcessor.BuildPartialTrace(resolvedSystemPrompt, userPromptRaw, mcpServerDescriptions);
 
 			// Report the partial trace for live trace viewing
@@ -864,6 +907,13 @@ public partial class PromptExecutor : Executor<PromptOrchestrationStep>
 				return failedResult;
 
 			return failedResult with { CapturedStatusOverride = engineToolCtx.StatusOverride };
+		}
+		ExecutionResult AdmissionFailure(string reason)
+		{
+			var message = $"Managed MCP access failed: {reason}. See the authentication inbox.";
+			var trace = eventProcessor.BuildPartialTrace(resolvedSystemPrompt, userPromptRaw, mcpServerDescriptions);
+			_reporter.ReportStepTrace(step.Name, trace); _reporter.ReportStepError(step.Name, message);
+			return ExecutionResult.Failed(message, rawDependencyOutputs, trace: trace, errorCategory: StepErrorCategory.McpAdmission);
 		}
 	}
 
@@ -1101,6 +1151,8 @@ public partial class PromptExecutor : Executor<PromptOrchestrationStep>
 				Prompt = s.Prompt,
 				Tools = s.Tools,
 				Infer = s.Infer,
+				Model = s.Model,
+				Skills = s.Skills,
 			};
 			resolved.Mcps = s.Mcps
 				.Select(m => TemplateResolver.ResolveStaticMcp(m, context.Parameters, context, parentDependsOn, parentStep))

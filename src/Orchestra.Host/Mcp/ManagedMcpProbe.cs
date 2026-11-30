@@ -11,6 +11,8 @@ public static class ManagedMcpProbe
 	{
 		await using var manager = new McpManager(NullLogger<McpManager>.Instance) { ProbeDelegatedAtStartup = true };
 		await manager.InitializeAsync([definition], token);
+		// Operator discovery needs no execution lease. Do not expose a second, unguarded HTTP route.
+		if (definition.Auth?.ApprovalInbox == true) return await manager.ListForOperatorAsync(definition.Name, token);
 		var route = (RemoteMcp)manager.Resolve([definition])[0];
 		var transport = new HttpClientTransport(new() { Endpoint = new Uri(route.Endpoint), TransportMode = HttpTransportMode.StreamableHttp });
 		await using var client = await McpClient.CreateAsync(transport, cancellationToken: token);

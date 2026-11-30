@@ -15,10 +15,11 @@ namespace Orchestra.Copilot.Tests;
 /// `dotnet pack` smoke tests and by the user's first `orchestra run` against a registry
 /// that lacks a bundled binary.
 /// </summary>
+[Collection("copilot-bootstrap-static")] // The override tests temporarily change the process environment.
 public class CopilotCliBootstrapTests
 {
 	[Fact]
-	public void CopilotCliVersion_Matches_GitHub_Copilot_SDK_Props()
+	public void CopilotCliVersion_Matches_Microsoft_Copilot_SDK_Props()
 	{
 		// The bootstrap hardcodes the CLI version to download. The SDK ships the same
 		// version in its build .props ($(CopilotCliVersion)). If we drift, the bootstrap
@@ -40,7 +41,7 @@ public class CopilotCliBootstrapTests
 		sdkVersion.Should().NotBeNullOrWhiteSpace("the SDK .props must define $(CopilotCliVersion)");
 		CopilotCliBootstrap.CopilotCliVersion.Should().Be(sdkVersion,
 			"the bootstrap's hardcoded CLI version must match what the SDK is built against. " +
-			"After bumping GitHub.Copilot.SDK in Directory.Packages.props, also bump " +
+			"After bumping Microsoft.Copilot.SDK in Directory.Packages.props, also bump " +
 			"CopilotCliBootstrap.CopilotCliVersion to the new $(CopilotCliVersion) value.");
 	}
 
@@ -78,6 +79,31 @@ public class CopilotCliBootstrapTests
 			result.NpmPlatform.Should().StartWith("linux-");
 			result.BinaryName.Should().Be("copilot");
 		}
+	}
+
+	[Fact]
+	public void BundledSdkRuntime_IsUsableForSessionsButNotForCliCommands()
+	{
+		var directory = Directory.CreateTempSubdirectory("orchestra-sdk-bundle-");
+		try
+		{
+			var (_, _, binaryName) = CopilotCliBootstrap.ResolveHostPlatform();
+			var cli = Path.Combine(directory.FullName, binaryName);
+			var wrapper = Path.Combine(directory.FullName, "copilot-runtime" + Path.GetExtension(binaryName));
+			File.WriteAllText(cli, "");
+			File.WriteAllText(wrapper, "");
+			string? Find(bool allowRuntime) => CopilotCliBootstrap.FindBundledExecutable(directory.FullName, binaryName, allowRuntime);
+
+			Find(true).Should().BeNull("the wrapper cannot run without its adjacent runtime.node");
+			File.WriteAllText(Path.Combine(directory.FullName, "runtime.node"), "");
+			Find(true).Should().Be(wrapper);
+			Find(false).Should().BeNull("the SDK's copilot alias is not an interactive CLI");
+
+			File.WriteAllText(Path.Combine(directory.FullName, ".copilot-explicit-cli"), "explicit");
+			Find(true).Should().Be(cli);
+			Find(false).Should().Be(cli);
+		}
+		finally { directory.Delete(recursive: true); }
 	}
 
 	[Fact]
@@ -143,10 +169,10 @@ public class CopilotCliBootstrapTests
 	private static string? TryLocateSdkPropsFile()
 	{
 		// The SDK's .props file is at:
-		//   <userprofile>/.nuget/packages/github.copilot.sdk/<version>/build/GitHub.Copilot.SDK.props
+		//   <userprofile>/.nuget/packages/microsoft.copilot.sdk/<version>/build/Microsoft.Copilot.SDK.props
 		var nugetRoot = Path.Combine(
 			Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-			".nuget", "packages", "github.copilot.sdk");
+			".nuget", "packages", "microsoft.copilot.sdk");
 		if (!Directory.Exists(nugetRoot)) return null;
 
 		// Resolve the EXACT version the build references from Directory.Packages.props. The
@@ -176,13 +202,13 @@ public class CopilotCliBootstrapTests
 		}
 		if (versionDir is null) return null;
 
-		var propsPath = Path.Combine(versionDir, "build", "GitHub.Copilot.SDK.props");
+		var propsPath = Path.Combine(versionDir, "build", "Microsoft.Copilot.SDK.props");
 		return File.Exists(propsPath) ? propsPath : null;
 	}
 
 	/// <summary>
 	/// Walks up from the test's base directory to find <c>Directory.Packages.props</c> and reads
-	/// the centrally-managed <c>GitHub.Copilot.SDK</c> version. Returns null if it can't be found.
+	/// the centrally-managed <c>Microsoft.Copilot.SDK</c> version. Returns null if it can't be found.
 	/// </summary>
 	private static string? TryGetPinnedSdkVersion()
 	{
@@ -194,7 +220,7 @@ public class CopilotCliBootstrapTests
 			{
 				var match = System.Text.RegularExpressions.Regex.Match(
 					File.ReadAllText(propsPath),
-					"<PackageVersion\\s+Include=\"GitHub\\.Copilot\\.SDK\"\\s+Version=\"([^\"]+)\"");
+					"<PackageVersion\\s+Include=\"Microsoft\\.Copilot\\.SDK\"\\s+Version=\"([^\"]+)\"");
 				return match.Success ? match.Groups[1].Value.Trim() : null;
 			}
 			dir = dir.Parent;

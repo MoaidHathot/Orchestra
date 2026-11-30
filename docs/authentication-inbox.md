@@ -1,0 +1,98 @@
+---
+layout: default
+title: Managed MCP authentication inbox
+---
+
+# Managed MCP authentication inbox
+
+Use the inbox when an unattended Copilot step needs a delegated, hosted MCP such as Work IQ.
+It records **which workflow, version, run, trigger and step requested access, what tools and
+scopes it needs, why, and how the request ended**. An approved connection uses the identity
+provider's silent token flow. Only an operator's **Sign in** action can start interactive
+authentication for a waiting request. An Orchestra approval is not Entra consent or MFA.
+
+## Pilot one step
+
+1. Generate a random operator key in a private PowerShell session. Save the **original key**
+   in your password manager. Give the host only its SHA-256 verifier. Do not put the original
+   key in workflows, the server environment, or URLs.
+
+   ```powershell
+   $key = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+   $env:ORCHESTRA_AUTH_INBOX_OPERATOR_SHA256 = [Convert]::ToHexString(
+       [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($key)))
+   ```
+
+2. In the effective `orchestra.mcp.json`, set `auth.approvalInbox` to `true` on the **hosted**
+   connection. Set an exact, case-sensitive `allowedTools` list, for example `["ask", "retrieve"]`.
+   To pilot just one workflow without changing others, make a distinct `workiq-reviewed`
+   entry with the same endpoint, tenant, client, redirect and scopes, and reference only that
+   entry from the pilot step. Existing account selection and protected credential cache are reused.
+   An unreviewed alias remains an unreviewed connection; enroll the original and remove the
+   pilot alias if review should be mandatory for all users of that endpoint.
+
+   ```yaml
+   # On the existing workiq-context Prompt step:
+   mcps: [workiq-reviewed, powerreview]
+   mcpPurpose: Find discussions and documents related to this pull request.
+   ```
+
+   `mcpPurpose` is operator-facing text, not a template. Don't put secrets, work-item contents
+   or prompts in it. If omitted, the audit identifies the step's declared connection requirement.
+
+3. Optionally set `ORCHESTRA_AUTH_INBOX_WEBHOOK` to an operator-controlled HTTPS receiver on
+   an independent notification channel. Start the updated Portal on loopback. Open **Authentication
+   inbox**, unlock with the original key, then start the pilot. Desktop notifications are opt-in
+   and need an open Portal tab. The webhook and structured host log work without a tab.
+
+## Decisions and failures
+
+- **Allow once** admits only the selected execution attempt. **Remember for this step** admits
+  the displayed tool set for 30 days. The rule binds the selected account ID, endpoint, tenant,
+  client, redirect, delegated scopes, connection name, allowed tools, workflow document hash,
+  source path, workflow name/version, step and purpose. An unversioned in-memory definition
+  without a document fingerprint can only receive one-time approval. Revoke a rule in the inbox.
+- Requests from runs stay separate in history. New waiting requests with the same approval scope
+  share a notification. When credentials expire, waiters for the same connection share a sign-in;
+  sign-in **never** grants tool access. A changed account cannot use the old account's approval.
+  Restart the host after intentionally switching accounts so it creates a fresh upstream MCP session.
+- Silent token requests and outcomes are audited. If interaction becomes necessary before an
+  outbound call, only credential acquisition is retried after sign-in; the tool operation is not replayed.
+  Known Conditional Access refusals are recorded as `PolicyBlocked`, with the provider's diagnostic
+  code and correlation ID when supplied. Unknown failures do not become guesses about tenant policy.
+- Required Entra MCP discovery has at most two bounded attempts using `toolDiscoveryProbeTimeoutSeconds`.
+  Zero tools or unverified discovery fails the step **before inference**. `McpAdmission` failures don't
+  trigger the workflow's generic retry loop. Ordinary inline/unmanaged MCPs outside the pilot retain
+  their prior discovery semantics. Inbox waits expire after ten minutes or an earlier step/run deadline.
+- Enrolled steps use a source-qualified tool allowlist: the verified tools of the step's declared
+  host connections and its registered Orchestra engine tools. Built-in PowerShell, bash, and task
+  delegation are not substitutes. Providers without exact allowlist support fail before inference.
+  Admission is connection-level: **Allow once** approves the displayed exact set, not just its first
+  member. Use a single-tool connection to authorize only `ask`, for example.
+
+## Audit and operating boundary
+
+The host stores append-only transitions and revocable rules at `dataPath/authentication-inbox/audit.db`.
+The history can be paged by sequence. Pending waits cannot be answered after cancellation or replayed
+on restart. One running inbox owns a data directory at a time. Back up or archive the database with
+the host stopped; no automatic deletion is performed. Restrict its directory to the operator/service
+account: workflow names, purpose, account labels, and connection metadata are operational data.
+
+The operator key is kept only in the open dialog's memory. Mutations require the matching key,
+a loopback peer and loopback hostname, and reject foreign browser origins. A key holder is audited
+as an operator key, not as a verified Microsoft username. Use this on a trusted local machine;
+do not expose the control endpoint through a reverse proxy. Processes with the same OS user's
+unrestricted filesystem authority are not isolated from each other by this feature.
+
+Protected data-plane routes require short-lived, per-step capabilities. An aggregate MCP route
+cannot grant access to an enrolled backend. A rule for the hosted connection does not authorize
+an independently launched CLI. Desktop prompts created by other processes, arbitrary Command
+steps, external services, and manual `orchestra mcp connect` invocations are outside this inbox.
+For investigation of such prompts, use the identity provider's sign-in log and correlation ID.
+
+Notifications contain only the request ID, status, server, workflow, run and step, never a token,
+prompt, callback URL or approval link. Equal failures on a connection are coalesced for two minutes;
+each request still has its own audit entry. Webhook delivery is best-effort, with bounded buffering
+and no redirects; failed delivery is logged. The journal remains the authoritative record.
+
+See [research and verification](research/authentication-inbox-verification.md) for reproducible checks.

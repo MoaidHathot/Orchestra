@@ -97,6 +97,7 @@
                 "required": ["type", "clientId", "tenantId", "scopes"],
                 "properties": {
                   "type": { "const": "entra" },
+                  "approvalInbox": { "type": "boolean", "default": false, "description": "Gate this connection's exact allowedTools on operator approval before starting a Prompt agent." },
                   "clientId": { "type": "string", "minLength": 1 },
                   "tenantId": { "type": "string", "minLength": 1 },
                   "scopes": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
@@ -117,6 +118,7 @@
               }
             },
             "required": ["endpoint"],
+            "allOf": [{ "if": { "required": ["auth"], "properties": { "auth": { "required": ["approvalInbox"], "properties": { "approvalInbox": { "const": true } } } } }, "then": { "required": ["allowedTools"] } }],
             "unevaluatedProperties": false
           }
         }

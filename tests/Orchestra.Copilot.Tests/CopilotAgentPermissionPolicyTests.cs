@@ -1,11 +1,10 @@
 using FluentAssertions;
-using GitHub.Copilot;
+using Microsoft.Copilot;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Orchestra.Engine;
 using Xunit;
-// SDK 1.0.14 introduced GitHub.Copilot.PermissionMode (session permission mode); these tests
-// exercise Orchestra's own step-level PermissionPolicy.Mode, so pin the Engine enum.
+// Test Orchestra's step-level policy, rather than the SDK's session permission mode.
 using PermissionMode = Orchestra.Engine.PermissionMode;
 
 namespace Orchestra.Copilot.Tests;
@@ -19,7 +18,7 @@ public class CopilotAgentPermissionPolicyTests
 	private static CopilotAgent CreateAgent(PermissionPolicy? policy)
 	{
 		return new CopilotAgent(
-			clientPool: new FixedCopilotClientPool(new CopilotSdkClientAdapter(new CopilotClient(), ownsClient: false)),
+			clientPool: new FixedCopilotClientPool(new CopilotSdkClientAdapter(new CopilotClient(new() { Mode = CopilotClientMode.CodingAgent }), ownsClient: false)),
 			model: "test-model",
 			systemPrompt: null,
 			mcps: [],
@@ -62,7 +61,7 @@ public class CopilotAgentPermissionPolicyTests
 	{
 		var config = CreateAgent(policy: null).BuildSessionConfig();
 
-		config.OnPermissionRequest.Should().BeSameAs(PermissionHandler.ApproveAll);
+		config.Permissions.OnRequest.Should().BeSameAs(PermissionHandler.ApproveAll);
 	}
 
 	[Fact]
@@ -70,7 +69,7 @@ public class CopilotAgentPermissionPolicyTests
 	{
 		var config = CreateAgent(new PermissionPolicy { Mode = PermissionMode.ApproveAll }).BuildSessionConfig();
 
-		config.OnPermissionRequest.Should().BeSameAs(PermissionHandler.ApproveAll);
+		config.Permissions.OnRequest.Should().BeSameAs(PermissionHandler.ApproveAll);
 	}
 
 	[Fact]
@@ -78,8 +77,22 @@ public class CopilotAgentPermissionPolicyTests
 	{
 		var config = CreateAgent(new PermissionPolicy { Mode = PermissionMode.DenyList, Deny = ["shell"] }).BuildSessionConfig();
 
-		config.OnPermissionRequest.Should().NotBeNull();
-		config.OnPermissionRequest.Should().NotBeSameAs(PermissionHandler.ApproveAll);
+		config.Permissions.OnRequest.Should().NotBeNull();
+		config.Permissions.OnRequest.Should().NotBeSameAs(PermissionHandler.ApproveAll);
+	}
+
+	[Fact]
+	public async Task LegacyExtensionDenyRule_RejectsSdkLaunchOnCreateAndResume()
+	{
+		var agent = CreateAgent(new PermissionPolicy { Mode = PermissionMode.DenyList, Deny = ["extensionPermissionAccess"] });
+		var create = agent.BuildSessionConfig();
+		foreach (var options in new SessionOptionsBase[] { create, agent.BuildResumeSessionConfig(create) })
+		{
+#pragma warning disable MCPSDK001 // SDK permission decision wire types.
+			var decision = await options.Permissions.OnRequest!(new PermissionRequestExtensionLaunch { ExtensionName = "example" }, new());
+			decision.Should().BeOfType<Microsoft.Copilot.Rpc.PermissionDecisionReject>();
+#pragma warning restore MCPSDK001
+		}
 	}
 
 	[Fact]
@@ -87,7 +100,7 @@ public class CopilotAgentPermissionPolicyTests
 	{
 		var config = CreateAgent(new PermissionPolicy { Mode = PermissionMode.RequireHumanApproval }).BuildSessionConfig();
 
-		config.OnPermissionRequest.Should().NotBeNull();
-		config.OnPermissionRequest.Should().NotBeSameAs(PermissionHandler.ApproveAll);
+		config.Permissions.OnRequest.Should().NotBeNull();
+		config.Permissions.OnRequest.Should().NotBeSameAs(PermissionHandler.ApproveAll);
 	}
 }

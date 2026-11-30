@@ -12,19 +12,21 @@ public sealed record AgentBuildConfig
 	public AgentExecutionPolicy? ExecutionPolicy { get; init; }
 	public string? SystemPrompt { get; init; }
 	public Mcp[] Mcps { get; init; } = [];
+	/// <summary>Host-imposed exact tool allowlist. Null retains the normal provider catalog.</summary>
+	public string[]? AvailableTools { get; init; }
 	public Subagent[] Subagents { get; init; } = [];
 	public ReasoningLevel? ReasoningLevel { get; init; }
 
-	/// <summary>Optional reasoning-summary verbosity (maps to SDK SessionConfig.ReasoningSummary).</summary>
+	/// <summary>Optional reasoning-summary verbosity (maps to the Copilot SDK's Inference.ReasoningSummary).</summary>
 	public ReasoningSummaryLevel? ReasoningSummary { get; init; }
 
-	/// <summary>Optional context-window tier (maps to SDK SessionConfig.ContextTier).</summary>
+	/// <summary>Optional context-window tier (maps to the Copilot SDK's Inference.ContextTier).</summary>
 	public ContextTier? ContextTier { get; init; }
 
 	/// <summary>Optional working directory for the agent's tools/config discovery (resolved + validated by the executor).</summary>
 	public string? WorkingDirectory { get; init; }
 
-	/// <summary>Optional per-step GitHub token overriding the host default (maps to SDK SessionConfig.GitHubToken).</summary>
+	/// <summary>Optional per-step GitHub token overriding the host default (maps to the Copilot SDK's GitHub.Token).</summary>
 	public string? GitHubToken { get; init; }
 
 	/// <summary>Use interactive guidance and route native questions/elicitation to human input. False selects non-interactive guidance.</summary>

@@ -10,8 +10,8 @@ namespace Orchestra.Copilot;
 
 /// <summary>
 /// First-run bootstrap that downloads the Copilot CLI binary for the current host
-/// platform from the same @github/copilot-&lt;platform&gt; npm package the
-/// GitHub.Copilot SDK uses at build time, caching it under the user's local app data
+/// platform from the @github/copilot-&lt;platform&gt; npm package matching the SDK's
+/// pinned runtime version, caching it under the user's local app data
 /// so the cost is paid once per machine per CLI version.
 ///
 /// <para>
@@ -21,7 +21,7 @@ namespace Orchestra.Copilot;
 /// satisfy every consumer OS, and bundling all six supported RIDs blows past NuGet.org's
 /// 250 MB package limit (~342 MB observed). Instead the tool ships SMALL (no copilot
 /// binary baked in) and this bootstrap fetches just the host's binary the first time
-/// any code constructs a <see cref="GitHub.Copilot.CopilotClient"/>.
+/// any code constructs a <see cref="Microsoft.Copilot.CopilotClient"/>.
 /// </para>
 /// <para>
 /// The download is gated by a <see cref="Lazy{T}"/> over a <see cref="Task{TResult}"/>
@@ -32,12 +32,12 @@ namespace Orchestra.Copilot;
 internal static partial class CopilotCliBootstrap
 {
 	/// <summary>
-	/// Mirrors <c>$(CopilotCliVersion)</c> in <c>GitHub.Copilot.SDK.props</c> shipped
+	/// Mirrors <c>$(CopilotCliVersion)</c> in <c>Microsoft.Copilot.SDK.props</c> shipped
 	/// with the SDK NuGet. When bumping
-	/// <c>GitHub.Copilot.SDK</c> in <c>Directory.Packages.props</c>, update this constant
+	/// <c>Microsoft.Copilot.SDK</c> in <c>Directory.Packages.props</c>, update this constant
 	/// to match.
 	/// </summary>
-	public const string CopilotCliVersion = "1.0.112";
+	public const string CopilotCliVersion = "1.0.117";
 
 	private const string DefaultNpmRegistry = "https://registry.npmjs.org";
 
@@ -125,6 +125,13 @@ internal static partial class CopilotCliBootstrap
 	/// </param>
 	/// <returns>Absolute path to a runnable <c>copilot</c> / <c>copilot.exe</c> binary.</returns>
 	public static Task<string> EnsureAsync(CancellationToken cancellationToken = default)
+		=> ResolveExecutableAsync(allowRuntimeWrapper: false, cancellationToken);
+
+	/// <summary>SDK workers can also use the bundled headless runtime; login and version probes need the standalone CLI.</summary>
+	internal static Task<string> EnsureRuntimeAsync(CancellationToken cancellationToken = default)
+		=> ResolveExecutableAsync(allowRuntimeWrapper: true, cancellationToken);
+
+	private static Task<string> ResolveExecutableAsync(bool allowRuntimeWrapper, CancellationToken cancellationToken)
 	{
 		// Explicit override wins -- no download, no validation. The user knows where their
 		// binary lives. (Validated when the SDK actually tries to launch it.)
@@ -134,9 +141,33 @@ internal static partial class CopilotCliBootstrap
 			return Task.FromResult(overridePath.Trim());
 		}
 
+		var (rid, _, binaryName) = ResolveHostPlatform();
+		var nativeDirectory = Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native");
+		if (FindBundledExecutable(nativeDirectory, binaryName, allowRuntimeWrapper) is { } bundled)
+		{
+			LogBundledHit(s_bootstrapLogger, bundled);
+			return Task.FromResult(bundled);
+		}
+
 		// Wrap to honor the per-call cancellation token even though the Lazy task itself
 		// is unforked (so a second caller cancelling can't cancel the first's download).
 		return AwaitWithRetryAsync(cancellationToken);
+	}
+
+	internal static string? FindBundledExecutable(string nativeDirectory, string binaryName, bool allowRuntimeWrapper)
+	{
+		var cli = Path.Combine(nativeDirectory, binaryName);
+		// SDK release bundles also name a copy of the headless wrapper copilot[.exe]. It
+		// cannot run `login` or `--version`. CopilotCliBinaryPath marks an explicitly supplied CLI.
+		if (!File.Exists(Path.Combine(nativeDirectory, ".copilot-explicit-cli")))
+		{
+			var wrapper = Path.Combine(nativeDirectory, "copilot-runtime" + Path.GetExtension(binaryName));
+			var hasWrapper = File.Exists(wrapper);
+			var hasRuntime = File.Exists(Path.Combine(nativeDirectory, "runtime.node"));
+			if (hasWrapper || hasRuntime)
+				return allowRuntimeWrapper && hasWrapper && hasRuntime ? wrapper : null;
+		}
+		return File.Exists(cli) ? cli : null;
 	}
 
 	private static async Task<string> AwaitWithRetryAsync(CancellationToken cancellationToken)
@@ -305,19 +336,7 @@ internal static partial class CopilotCliBootstrap
 	{
 		var (rid, npmPlatform, binaryName) = ResolveHostPlatform();
 
-		// 1) Prefer a binary already bundled next to our entry assembly at the SDK's
-		//    expected path (<AppContext.BaseDirectory>/runtimes/<rid>/native/<binary>).
-		//    This is where the SDK's build-time auto-download deposits the host's binary
-		//    when projects that DO have CopilotSkipCliDownload=false reference us. Tool
-		//    nupkgs packed on a host whose RID matches the user's will hit this fast path.
-		var bundledPath = Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native", binaryName);
-		if (File.Exists(bundledPath))
-		{
-			LogBundledHit(logger, bundledPath);
-			return bundledPath;
-		}
-
-		// 2) Fall back to the per-user download cache.
+		// No suitable bundled executable. Both callers can use the cached standalone CLI.
 		var cacheDir = GetCacheDir(rid, CopilotCliVersion);
 		var binaryPath = Path.Combine(cacheDir, binaryName);
 
@@ -588,7 +607,7 @@ internal static partial class CopilotCliBootstrap
 		   ?? Environment.GetEnvironmentVariable(name.ToUpperInvariant())
 		   ?? Environment.GetEnvironmentVariable(name.ToLowerInvariant());
 
-	/// <summary>Composes the npm tarball URL the SDK's own MSBuild target uses (<c>_CopilotDownloadUrl</c>).</summary>
+	/// <summary>Composes the tarball URL for the standalone CLI, which also supports interactive login.</summary>
 	internal static string BuildDownloadUrl(string registry, string npmPlatform, string version)
 		=> $"{registry.TrimEnd('/')}/{NpmScope}/copilot-{npmPlatform}/-/copilot-{npmPlatform}-{version}.tgz";
 

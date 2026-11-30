@@ -138,6 +138,7 @@ public partial class CopilotAgentBuilder : AgentBuilder, IDecisionProvider, IAsy
 			InfiniteSessionThresholds = true,
 			Attachments = true,
 			ExcludedTools = true,
+			AvailableTools = true,
 		};
 
 	public override AgentRuntimeStatus GetRuntimeStatus()
@@ -281,7 +282,8 @@ public partial class CopilotAgentBuilder : AgentBuilder, IDecisionProvider, IAsy
 			enableOnDemandInstructionDiscovery: config.EnableOnDemandInstructionDiscovery ?? _poolOptions.EnableOnDemandInstructionDiscovery,
 			responseSchema: config.ResponseSchema,
 			executionPolicy: config.ExecutionPolicy,
-			capturePlans: config.CapturePlans
+			capturePlans: config.CapturePlans,
+			availableTools: config.AvailableTools
 		);
 	}
 

@@ -1,5 +1,5 @@
 using FluentAssertions;
-using GitHub.Copilot;
+using Microsoft.Copilot;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -556,7 +556,7 @@ public class CopilotAgentTests
 		public Task StopAsync() => Task.CompletedTask;
 		public Task PingAsync(string message, CancellationToken cancellationToken) => Task.CompletedTask;
 
-		public Task<ICopilotSession> CreateSessionAsync(SessionConfig config, CancellationToken cancellationToken)
+		public Task<ICopilotSession> CreateSessionAsync(CreateSessionOptions config, CancellationToken cancellationToken)
 		{
 			if (CreateException is not null)
 				return Task.FromException<ICopilotSession>(CreateException);
@@ -564,7 +564,7 @@ public class CopilotAgentTests
 			return Task.FromResult(Session ?? new FakeCopilotSession("session-ok"));
 		}
 
-		public Task<ICopilotSession> ResumeSessionAsync(string sessionId, ResumeSessionConfig config, CancellationToken cancellationToken)
+		public Task<ICopilotSession> ResumeSessionAsync(string sessionId, ResumeSessionOptions config, CancellationToken cancellationToken)
 			=> Task.FromException<ICopilotSession>(new NotSupportedException("Resume not supported in this fake."));
 
 		public Task<string?> GetLastSessionIdAsync(CancellationToken cancellationToken)
@@ -573,8 +573,8 @@ public class CopilotAgentTests
 		public Task DeleteSessionAsync(string sessionId, CancellationToken cancellationToken)
 			=> Task.CompletedTask;
 
-		public Task<IReadOnlyList<ModelInfo>> ListModelsAsync(CancellationToken cancellationToken)
-			=> Task.FromResult<IReadOnlyList<ModelInfo>>([]);
+		public Task<IReadOnlyList<Microsoft.Copilot.Rpc.Model>> ListModelsAsync(CancellationToken cancellationToken)
+			=> Task.FromResult<IReadOnlyList<Microsoft.Copilot.Rpc.Model>>([]);
 
 		public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 	}
@@ -614,7 +614,7 @@ public class CopilotAgentTests
 	private static CopilotAgent CreateAgentWithMcps(params Mcp[] mcps)
 	{
 		return new CopilotAgent(
-			client: new CopilotClient(),
+			client: new CopilotClient(new() { Mode = CopilotClientMode.CodingAgent }),
 			model: "test-model",
 			systemPrompt: null,
 			mcps: mcps,
@@ -635,7 +635,7 @@ public class CopilotAgentTests
 	private static CopilotAgent CreateAgentWithSubagents(params Subagent[] subagents)
 	{
 		return new CopilotAgent(
-			client: new CopilotClient(),
+			client: new CopilotClient(new() { Mode = CopilotClientMode.CodingAgent }),
 			model: "test-model",
 			systemPrompt: null,
 			mcps: [],
@@ -656,7 +656,7 @@ public class CopilotAgentTests
 	private static CopilotAgent CreateAgentWithExcludedTools(params string[] excludedTools)
 	{
 		return new CopilotAgent(
-			client: new CopilotClient(),
+			client: new CopilotClient(new() { Mode = CopilotClientMode.CodingAgent }),
 			model: "test-model",
 			systemPrompt: null,
 			mcps: [],
@@ -692,10 +692,10 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.CustomAgents.Should().NotBeNull();
-		config.CustomAgents!.Should().ContainSingle();
-		config.CustomAgents![0].Name.Should().Be("researcher");
-		config.CustomAgents![0].Model.Should().Be("gpt-5-mini");
+		config.Agents.Definitions.Should().NotBeNull();
+		config.Agents.Definitions!.Should().ContainSingle();
+		config.Agents.Definitions![0].Name.Should().Be("researcher");
+		config.Agents.Definitions![0].Model.Should().Be("gpt-5-mini");
 	}
 
 	[Fact]
@@ -715,7 +715,7 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.CustomAgents![0].Model.Should().BeNull();
+		config.Agents.Definitions![0].Model.Should().BeNull();
 	}
 
 	[Fact]
@@ -735,8 +735,8 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.CustomAgents.Should().NotBeNull();
-		var customAgent = config.CustomAgents!.Single();
+		config.Agents.Definitions.Should().NotBeNull();
+		var customAgent = config.Agents.Definitions!.Single();
 		customAgent.Skills.Should().NotBeNull();
 		customAgent.Skills!.Should().HaveCount(2);
 		customAgent.Skills!.Should().BeEquivalentTo(["dotnet-best-practices", "security-review"]);
@@ -759,7 +759,7 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.CustomAgents![0].Skills.Should().BeNull();
+		config.Agents.Definitions![0].Skills.Should().BeNull();
 	}
 
 	[Fact]
@@ -773,9 +773,9 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.DefaultAgent.Should().NotBeNull();
-		config.DefaultAgent!.ExcludedTools.Should().NotBeNull();
-		config.DefaultAgent!.ExcludedTools!.Should().BeEquivalentTo(["write_file", "shell", "edit_file"]);
+		config.Agents.Default.Should().NotBeNull();
+		config.Agents.Default!.ExcludedTools.Should().NotBeNull();
+		config.Agents.Default!.ExcludedTools!.Should().BeEquivalentTo(["write_file", "shell", "edit_file"]);
 	}
 
 	[Fact]
@@ -791,7 +791,7 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.DefaultAgent.Should().BeNull();
+		config.Agents.Default.Should().BeNull();
 	}
 
 	[Fact]
@@ -806,8 +806,8 @@ public class CopilotAgentTests
 		var resumeConfig = agent.BuildResumeSessionConfig(baseConfig);
 
 		// Assert
-		resumeConfig.DefaultAgent.Should().NotBeNull();
-		resumeConfig.DefaultAgent!.ExcludedTools.Should().BeEquivalentTo(["shell"]);
+		resumeConfig.Agents.Default.Should().NotBeNull();
+		resumeConfig.Agents.Default!.ExcludedTools.Should().BeEquivalentTo(["shell"]);
 	}
 
 	[Fact]
@@ -842,8 +842,8 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.McpServers.Should().ContainKey("icm");
-		var serverConfig = config.McpServers!["icm"].Should().BeOfType<McpStdioServerConfig>().Subject;
+		config.Mcp.Servers.Should().ContainKey("icm");
+		var serverConfig = config.Mcp.Servers!["icm"].Should().BeOfType<McpStdioServerConfig>().Subject;
 		// The command is passed through ExecutableResolver so a bare shim (dnx -> dnx.cmd) can be
 		// spawned by the SDK on Windows without PATHEXT resolution. Depending on the host PATH it
 		// is either left as "dnx" or rewritten to a full ...\dnx.cmd path — both are valid.
@@ -869,8 +869,8 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.McpServers.Should().ContainKey("api");
-		var serverConfig = config.McpServers!["api"].Should().BeOfType<McpHttpServerConfig>().Subject;
+		config.Mcp.Servers.Should().ContainKey("api");
+		var serverConfig = config.Mcp.Servers!["api"].Should().BeOfType<McpHttpServerConfig>().Subject;
 		serverConfig.Url.Should().Be("https://api.example.com/mcp");
 		serverConfig.Tools.Should().ContainSingle().Which.Should().Be("*");
 	}
@@ -908,15 +908,15 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.McpServers.Should().HaveCount(3);
+		config.Mcp.Servers.Should().HaveCount(3);
 
-		var local1 = config.McpServers!["local-1"].Should().BeOfType<McpStdioServerConfig>().Subject;
+		var local1 = config.Mcp.Servers!["local-1"].Should().BeOfType<McpStdioServerConfig>().Subject;
 		local1.Tools.Should().ContainSingle().Which.Should().Be("*");
 
-		var remote1 = config.McpServers!["remote-1"].Should().BeOfType<McpHttpServerConfig>().Subject;
+		var remote1 = config.Mcp.Servers!["remote-1"].Should().BeOfType<McpHttpServerConfig>().Subject;
 		remote1.Tools.Should().ContainSingle().Which.Should().Be("*");
 
-		var local2 = config.McpServers!["local-2"].Should().BeOfType<McpStdioServerConfig>().Subject;
+		var local2 = config.Mcp.Servers!["local-2"].Should().BeOfType<McpStdioServerConfig>().Subject;
 		local2.Tools.Should().ContainSingle().Which.Should().Be("*");
 		// SDK 1.0.0 renamed McpStdioServerConfig.Cwd -> WorkingDirectory.
 		local2.WorkingDirectory.Should().Be("/app");
@@ -932,7 +932,7 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.McpServers.Should().BeNull();
+		config.Mcp.Servers.Should().BeNull();
 	}
 
 	[Fact]
@@ -952,7 +952,7 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert — Mcp.Timeout (TimeSpan) is converted to milliseconds for the SDK.
-		var serverConfig = config.McpServers!["long-runner"].Should().BeOfType<McpStdioServerConfig>().Subject;
+		var serverConfig = config.Mcp.Servers!["long-runner"].Should().BeOfType<McpStdioServerConfig>().Subject;
 		serverConfig.Timeout.Should().Be(1_800_000, "30 minutes in milliseconds");
 	}
 
@@ -980,7 +980,7 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		var serverConfig = config.McpServers!["openai-tool"].Should().BeOfType<McpStdioServerConfig>().Subject;
+		var serverConfig = config.Mcp.Servers!["openai-tool"].Should().BeOfType<McpStdioServerConfig>().Subject;
 		serverConfig.Env.Should().NotBeNull();
 		serverConfig.Env!.Should().HaveCount(2);
 		serverConfig.Env!["OPENAI_API_KEY"].Should().Be("sk-test-1234");
@@ -1006,7 +1006,7 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		var serverConfig = config.McpServers!["no-env-tool"].Should().BeOfType<McpStdioServerConfig>().Subject;
+		var serverConfig = config.Mcp.Servers!["no-env-tool"].Should().BeOfType<McpStdioServerConfig>().Subject;
 		serverConfig.Env.Should().BeNull();
 	}
 
@@ -1027,7 +1027,7 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		var serverConfig = config.McpServers!["orchestra"].Should().BeOfType<McpHttpServerConfig>().Subject;
+		var serverConfig = config.Mcp.Servers!["orchestra"].Should().BeOfType<McpHttpServerConfig>().Subject;
 		serverConfig.Timeout.Should().Be(1_800_000, "1800 seconds in milliseconds");
 	}
 
@@ -1047,7 +1047,7 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		var serverConfig = config.McpServers!["no-timeout"].Should().BeOfType<McpHttpServerConfig>().Subject;
+		var serverConfig = config.Mcp.Servers!["no-timeout"].Should().BeOfType<McpHttpServerConfig>().Subject;
 		serverConfig.Timeout.Should().BeNull();
 	}
 
@@ -1081,7 +1081,7 @@ public class CopilotAgentTests
 
 			var config = agent.BuildSessionConfig();
 
-			var serverConfig = config.McpServers!["recall"].Should().BeOfType<McpStdioServerConfig>().Subject;
+			var serverConfig = config.Mcp.Servers!["recall"].Should().BeOfType<McpStdioServerConfig>().Subject;
 			// PATHEXT casing may differ from the on-disk .cmd casing; Windows FS is case-insensitive.
 			string.Equals(serverConfig.Command, shimPath, StringComparison.OrdinalIgnoreCase)
 				.Should().BeTrue($"resolved command '{serverConfig.Command}' should equal shim path '{shimPath}' (case-insensitive)");
@@ -1101,7 +1101,7 @@ public class CopilotAgentTests
 	private static CopilotAgent CreateAgentWithSkillDirectories(params string[] skillDirectories)
 	{
 		return new CopilotAgent(
-			client: new CopilotClient(),
+			client: new CopilotClient(new() { Mode = CopilotClientMode.CodingAgent }),
 			model: "test-model",
 			systemPrompt: null,
 			mcps: [],
@@ -1129,10 +1129,10 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.SkillDirectories.Should().NotBeNull();
-		config.SkillDirectories.Should().HaveCount(2);
-		config.SkillDirectories.Should().Contain("./skills/coding");
-		config.SkillDirectories.Should().Contain("./skills/writing");
+		config.Skills.Directories.Should().NotBeNull();
+		config.Skills.Directories.Should().HaveCount(2);
+		config.Skills.Directories.Should().Contain("./skills/coding");
+		config.Skills.Directories.Should().Contain("./skills/writing");
 	}
 
 	[Fact]
@@ -1145,7 +1145,7 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.SkillDirectories.Should().ContainSingle().Which.Should().Be("/absolute/path/to/skills");
+		config.Skills.Directories.Should().ContainSingle().Which.Should().Be("/absolute/path/to/skills");
 	}
 
 	[Fact]
@@ -1158,7 +1158,7 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.SkillDirectories.Should().BeNull();
+		config.Skills.Directories.Should().BeNull();
 	}
 
 	[Fact]
@@ -1166,7 +1166,7 @@ public class CopilotAgentTests
 	{
 		// Arrange
 		var agent = new CopilotAgent(
-			client: new CopilotClient(),
+			client: new CopilotClient(new() { Mode = CopilotClientMode.CodingAgent }),
 			model: "test-model",
 			systemPrompt: null,
 			mcps: [new LocalMcp { Name = "icm", Type = McpType.Local, Command = "dnx", Arguments = ["IcM.Mcp"] }],
@@ -1187,8 +1187,8 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.McpServers.Should().ContainKey("icm");
-		config.SkillDirectories.Should().ContainSingle().Which.Should().Be("./skills/devops");
+		config.Mcp.Servers.Should().ContainKey("icm");
+		config.Skills.Directories.Should().ContainSingle().Which.Should().Be("./skills/devops");
 	}
 
 	#endregion
@@ -1198,7 +1198,7 @@ public class CopilotAgentTests
 	private static CopilotAgent CreateAgentWithInfiniteSession(Engine.InfiniteSessionConfig? infiniteSessionConfig)
 	{
 		return new CopilotAgent(
-			client: new CopilotClient(),
+			client: new CopilotClient(new() { Mode = CopilotClientMode.CodingAgent }),
 			model: "test-model",
 			systemPrompt: null,
 			mcps: [],
@@ -1231,10 +1231,10 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.InfiniteSessions.Should().NotBeNull();
-		config.InfiniteSessions!.Enabled.Should().BeTrue();
-		config.InfiniteSessions.BackgroundCompactionThreshold.Should().Be(0.85);
-		config.InfiniteSessions.BufferExhaustionThreshold.Should().Be(0.97);
+		config.State.InfiniteSessions.Should().NotBeNull();
+		config.State.InfiniteSessions!.Enabled.Should().BeTrue();
+		config.State.InfiniteSessions.BackgroundCompactionThreshold.Should().Be(0.85);
+		config.State.InfiniteSessions.BufferExhaustionThreshold.Should().Be(0.97);
 	}
 
 	[Fact]
@@ -1250,8 +1250,8 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.InfiniteSessions.Should().NotBeNull();
-		config.InfiniteSessions!.Enabled.Should().BeFalse();
+		config.State.InfiniteSessions.Should().NotBeNull();
+		config.State.InfiniteSessions!.Enabled.Should().BeFalse();
 	}
 
 	[Fact]
@@ -1264,7 +1264,7 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.InfiniteSessions.Should().BeNull();
+		config.State.InfiniteSessions.Should().BeNull();
 	}
 
 	#endregion
@@ -1289,7 +1289,7 @@ public class CopilotAgentTests
 		};
 
 		var agent = new CopilotAgent(
-			client: new CopilotClient(),
+			client: new CopilotClient(new() { Mode = CopilotClientMode.CodingAgent }),
 			model: "test-model",
 			systemPrompt: "Custom prompt",
 			mcps: [],
@@ -1335,15 +1335,15 @@ public class CopilotAgentTests
 		var config = agent.BuildSessionConfig();
 
 		// Assert
-		config.Hooks.Should().NotBeNull();
-		config.Hooks!.OnSessionStart.Should().NotBeNull();
-		config.Hooks.OnPreToolUse.Should().NotBeNull();
-		config.Hooks.OnPostToolUse.Should().NotBeNull();
+		config.Hooks.Handlers.Should().NotBeNull();
+		config.Hooks.Handlers!.OnSessionStart.Should().NotBeNull();
+		config.Hooks.Handlers.OnPreToolUse.Should().NotBeNull();
+		config.Hooks.Handlers.OnPostToolUse.Should().NotBeNull();
 		// SDK 1.0.0 added OnPostToolUseFailure as a separate hook for failure paths.
-		config.Hooks.OnPostToolUseFailure.Should().NotBeNull();
-		config.Hooks.OnUserPromptSubmitted.Should().NotBeNull();
-		config.Hooks.OnErrorOccurred.Should().NotBeNull();
-		config.Hooks.OnSessionEnd.Should().NotBeNull();
+		config.Hooks.Handlers.OnPostToolUseFailure.Should().NotBeNull();
+		config.Hooks.Handlers.OnUserPromptSubmitted.Should().NotBeNull();
+		config.Hooks.Handlers.OnErrorOccurred.Should().NotBeNull();
+		config.Hooks.Handlers.OnSessionEnd.Should().NotBeNull();
 	}
 
 	[Fact]
@@ -1357,7 +1357,7 @@ public class CopilotAgentTests
 			.Do(call => capturedEntries.Add((AuditLogEntry)call.Args()[1]));
 
 		var agent = new CopilotAgent(
-			client: new GitHub.Copilot.CopilotClient(new GitHub.Copilot.CopilotClientOptions()),
+			client: new CopilotClient(new() { Mode = CopilotClientMode.CodingAgent }),
 			model: "test-model",
 			systemPrompt: null,
 			mcps: [],
@@ -1374,7 +1374,7 @@ public class CopilotAgentTests
 			logger: NullLoggerFactory.Instance.CreateLogger<CopilotAgent>());
 
 		var config = agent.BuildSessionConfig();
-		var hook = config.Hooks!.OnPostToolUseFailure;
+		var hook = config.Hooks.Handlers!.OnPostToolUseFailure;
 		hook.Should().NotBeNull();
 
 		// Act — invoke the hook directly with a synthetic failure input that mirrors

@@ -1,4 +1,5 @@
-using GitHub.Copilot;
+using Microsoft.Copilot;
+using Rpc = Microsoft.Copilot.Rpc;
 
 namespace Orchestra.Copilot;
 
@@ -8,7 +9,7 @@ internal interface ICopilotClient : IAsyncDisposable
 	Task StartAsync(CancellationToken cancellationToken);
 	Task StopAsync();
 	Task PingAsync(string message, CancellationToken cancellationToken);
-	Task<ICopilotSession> CreateSessionAsync(SessionConfig config, CancellationToken cancellationToken);
+	Task<ICopilotSession> CreateSessionAsync(CreateSessionOptions config, CancellationToken cancellationToken);
 
 	/// <summary>
 	/// Resumes an existing on-disk Copilot session by id. The Copilot SDK persists session
@@ -18,7 +19,7 @@ internal interface ICopilotClient : IAsyncDisposable
 	/// Used by <see cref="CopilotAgent"/>'s swap-and-resume loop to recover an in-flight
 	/// session after a JSON-RPC transport failure without losing conversation history.
 	/// </summary>
-	Task<ICopilotSession> ResumeSessionAsync(string sessionId, ResumeSessionConfig config, CancellationToken cancellationToken);
+	Task<ICopilotSession> ResumeSessionAsync(string sessionId, ResumeSessionOptions config, CancellationToken cancellationToken);
 
 	/// <summary>
 	/// Returns the most recently used session id known to the CLI, or null when no
@@ -35,7 +36,7 @@ internal interface ICopilotClient : IAsyncDisposable
 	/// </summary>
 	Task DeleteSessionAsync(string sessionId, CancellationToken cancellationToken);
 
-	Task<IReadOnlyList<ModelInfo>> ListModelsAsync(CancellationToken cancellationToken);
+	Task<IReadOnlyList<Rpc.Model>> ListModelsAsync(CancellationToken cancellationToken);
 }
 
 internal interface ICopilotSession : IAsyncDisposable
@@ -79,13 +80,13 @@ internal sealed partial class CopilotSdkClientAdapter : ICopilotClient, Orchestr
 		_ = await _client.PingAsync(message, cancellationToken).ConfigureAwait(false);
 	}
 
-	public async Task<ICopilotSession> CreateSessionAsync(SessionConfig config, CancellationToken cancellationToken)
+	public async Task<ICopilotSession> CreateSessionAsync(CreateSessionOptions config, CancellationToken cancellationToken)
 	{
 		var session = await _client.CreateSessionAsync(config, cancellationToken).ConfigureAwait(false);
 		return new CopilotSdkSessionAdapter(session);
 	}
 
-	public async Task<ICopilotSession> ResumeSessionAsync(string sessionId, ResumeSessionConfig config, CancellationToken cancellationToken)
+	public async Task<ICopilotSession> ResumeSessionAsync(string sessionId, ResumeSessionOptions config, CancellationToken cancellationToken)
 	{
 		var session = await _client.ResumeSessionAsync(sessionId, config, cancellationToken).ConfigureAwait(false);
 		return new CopilotSdkSessionAdapter(session);
@@ -97,10 +98,8 @@ internal sealed partial class CopilotSdkClientAdapter : ICopilotClient, Orchestr
 	public Task DeleteSessionAsync(string sessionId, CancellationToken cancellationToken)
 		=> _client.DeleteSessionAsync(sessionId, cancellationToken);
 
-	public async Task<IReadOnlyList<ModelInfo>> ListModelsAsync(CancellationToken cancellationToken)
+	public async Task<IReadOnlyList<Rpc.Model>> ListModelsAsync(CancellationToken cancellationToken)
 	{
-		// SDK 1.0.0 keeps the IList<ModelInfo> return shape from 0.3.0; we just snapshot
-		// it into a read-only list so callers can iterate safely from any thread.
 		var models = await _client.ListModelsAsync(cancellationToken).ConfigureAwait(false);
 		return [.. models];
 	}
@@ -129,9 +128,9 @@ internal sealed class CopilotSdkSessionAdapter : ICopilotSession, ICopilotPlanSe
 	public Task AbortAsync(CancellationToken cancellationToken = default) => _session.AbortAsync(cancellationToken);
 	public ValueTask DisposeAsync() => _session.DisposeAsync();
 
-	// SandboxConfig + OptionsApi are evaluation-only SDK APIs (GHCP001); the options-update RPC
+	// SandboxConfig + OptionsApi are evaluation-only SDK APIs (MCPSDK001); the options-update RPC
 	// is the supported way to patch a live session's sandbox, so suppress narrowly here.
-#pragma warning disable GHCP001
+#pragma warning disable MCPSDK001
 	public async Task<IReadOnlyList<Orchestra.Engine.AgentPlanSnapshot>> ReadPlansAsync(CancellationToken cancellationToken)
 	{
 		var plans = new List<Orchestra.Engine.AgentPlanSnapshot>();
@@ -168,10 +167,9 @@ internal sealed class CopilotSdkSessionAdapter : ICopilotSession, ICopilotPlanSe
 	{
 		policy.Validate();
 		var autopilot = policy.Mode == Orchestra.Engine.AgentExecutionMode.Autopilot;
-		await _session.Rpc.Options.UpdateAsync(autopilot: new GitHub.Copilot.Rpc.AutopilotOptions
+		await _session.Rpc.Options.UpdateAsync(execution: new()
 		{
-			ContinuationEnabled = autopilot,
-			MaxContinues = policy.MaxContinues,
+			Autopilot = new() { ContinuationEnabled = autopilot, MaxContinues = policy.MaxContinues },
 		}, cancellationToken: cancellationToken).ConfigureAwait(false);
 		await _session.Rpc.Mode.SetAsync(autopilot ? SessionMode.Autopilot : SessionMode.Interactive,
 			cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -180,8 +178,7 @@ internal sealed class CopilotSdkSessionAdapter : ICopilotSession, ICopilotPlanSe
 	public async Task ConfigureInteractionAsync(bool humanInput, CancellationToken cancellationToken)
 	{
 		await _session.Rpc.Options.UpdateAsync(
-			runningInInteractiveMode: humanInput,
-			askUserDisabled: !humanInput,
+			interaction: new() { RunningInInteractiveMode = humanInput, AskUserDisabled = !humanInput },
 			cancellationToken: cancellationToken).ConfigureAwait(false);
 	}
 
@@ -198,9 +195,9 @@ internal sealed class CopilotSdkSessionAdapter : ICopilotSession, ICopilotPlanSe
 		return result.MessageId;
 	}
 
-	internal static GitHub.Copilot.Rpc.ResponseFormatJsonSchema BuildResponseFormat(System.Text.Json.JsonElement schema) => new()
+	internal static Microsoft.Copilot.Rpc.ResponseFormatJsonSchema BuildResponseFormat(System.Text.Json.JsonElement schema) => new()
 	{
-		JsonSchema = new GitHub.Copilot.Rpc.JsonSchemaResponseFormat
+		JsonSchema = new Microsoft.Copilot.Rpc.JsonSchemaResponseFormat
 		{
 			Name = "orchestra_response",
 			Schema = schema.Clone(),
@@ -251,20 +248,20 @@ internal sealed class CopilotSdkSessionAdapter : ICopilotSession, ICopilotPlanSe
 	public async Task ApplySandboxAsync(Orchestra.Engine.SandboxPolicy policy, CancellationToken cancellationToken)
 	{
 		var sandbox = BuildSandboxConfig(policy);
-		await _session.Rpc.Options.UpdateAsync(sandboxConfig: sandbox, cancellationToken: cancellationToken).ConfigureAwait(false);
+		await _session.Rpc.Options.UpdateAsync(permissions: new() { Sandbox = sandbox }, cancellationToken: cancellationToken).ConfigureAwait(false);
 	}
 
-	private static GitHub.Copilot.Rpc.SandboxConfig BuildSandboxConfig(Orchestra.Engine.SandboxPolicy policy)
+	private static Microsoft.Copilot.Rpc.SandboxConfig BuildSandboxConfig(Orchestra.Engine.SandboxPolicy policy)
 		=> BuildSandboxConfigCore(policy);
 
 	/// <summary>Maps an Orchestra <see cref="Orchestra.Engine.SandboxPolicy"/> to the SDK's SandboxConfig. Exposed for tests.</summary>
-	internal static GitHub.Copilot.Rpc.SandboxConfig BuildSandboxConfigCore(Orchestra.Engine.SandboxPolicy policy)
+	internal static Microsoft.Copilot.Rpc.SandboxConfig BuildSandboxConfigCore(Orchestra.Engine.SandboxPolicy policy)
 	{
-		var userPolicy = new GitHub.Copilot.Rpc.SandboxConfigUserPolicy();
+		var userPolicy = new Microsoft.Copilot.Rpc.SandboxConfigUserPolicy();
 
 		if (policy.Filesystem is { } fs)
 		{
-			userPolicy.Filesystem = new GitHub.Copilot.Rpc.SandboxConfigUserPolicyFilesystem
+			userPolicy.Filesystem = new Microsoft.Copilot.Rpc.SandboxConfigUserPolicyFilesystem
 			{
 				ReadonlyPaths = fs.ReadonlyPaths.Length > 0 ? fs.ReadonlyPaths : null,
 				ReadwritePaths = fs.ReadwritePaths.Length > 0 ? fs.ReadwritePaths : null,
@@ -274,7 +271,7 @@ internal sealed class CopilotSdkSessionAdapter : ICopilotSession, ICopilotPlanSe
 
 		if (policy.Network is { } net)
 		{
-			userPolicy.Network = new GitHub.Copilot.Rpc.SandboxConfigUserPolicyNetwork
+			userPolicy.Network = new Microsoft.Copilot.Rpc.SandboxConfigUserPolicyNetwork
 			{
 				AllowedHosts = net.AllowedHosts.Length > 0 ? net.AllowedHosts : null,
 				BlockedHosts = net.BlockedHosts.Length > 0 ? net.BlockedHosts : null,
@@ -283,13 +280,13 @@ internal sealed class CopilotSdkSessionAdapter : ICopilotSession, ICopilotPlanSe
 			};
 		}
 
-		return new GitHub.Copilot.Rpc.SandboxConfig
+		return new Microsoft.Copilot.Rpc.SandboxConfig
 		{
 			Enabled = true,
 			UserPolicy = userPolicy,
 		};
 	}
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 }
 
 internal interface ICopilotClientFactory
@@ -321,11 +318,8 @@ internal sealed class CopilotSdkClientFactory : ICopilotClientFactory
 		// used from sync construction paths in CopilotClientPool). GetAwaiter().GetResult()
 		// is safe here: the bootstrap performs only HTTP + file I/O, no SynchronizationContext-
 		// bound work, so there's no deadlock risk on UI/ASP.NET request contexts.
-		var cliPath = CopilotCliBootstrap.EnsureAsync().GetAwaiter().GetResult();
+		var cliPath = CopilotCliBootstrap.EnsureRuntimeAsync().GetAwaiter().GetResult();
 
-		// SDK 1.0.0 replaced CopilotClientOptions.CliPath with the RuntimeConnection abstraction;
-		// stdio (child-process) is what we used before, so this is a like-for-like translation.
-		var connection = RuntimeConnection.ForStdio(cliPath);
 		// This SDK option replaces the inherited environment. Keep PATH, auth and other feature flags
 		// on the shared worker; never change process-wide flags in a multi-run host.
 		var environment = Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>().ToDictionary(
@@ -333,32 +327,14 @@ internal sealed class CopilotSdkClientFactory : ICopilotClientFactory
 		const string flagsKey = "COPILOT_CLI_ENABLED_FEATURE_FLAGS";
 		var flags = (environment.GetValueOrDefault(flagsKey) ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 		environment[flagsKey] = string.Join(',', flags.Append("DECISIONS_API").Distinct(StringComparer.Ordinal));
-		connection.Environment = environment;
 		var options = new CopilotClientOptions
 		{
-			Connection = connection,
+			Mode = CopilotClientMode.CodingAgent,
+			// Workers own separate CLI processes but share the configured session store for swap/resume.
+			Runtime = RuntimeConnection.ForSpawnedStdio(cliPath, environment: environment,
+				baseDirectory: string.IsNullOrEmpty(_baseDirectory) ? null : _baseDirectory),
+			GitHub = { Token = string.IsNullOrEmpty(_gitHubToken) ? null : _gitHubToken, UseLoggedInUser = _useLoggedInUser },
 		};
-
-		// Optional: BaseDirectory routes Copilot's per-session state (COPILOT_HOME) to a
-		// caller-supplied path so multi-tenant hosts can give each tenant an isolated
-		// session store. When null, the SDK uses ~/.copilot.
-		if (!string.IsNullOrEmpty(_baseDirectory))
-		{
-			options.BaseDirectory = _baseDirectory;
-		}
-
-		// Host-level Copilot auth (orchestra.json copilot.gitHubToken / useLoggedInUser).
-		// Applied at the client (CLI process) layer so it is the default for every session
-		// in the run; a per-step SessionConfig.GitHubToken still overrides it for that session.
-		if (!string.IsNullOrEmpty(_gitHubToken))
-		{
-			options.GitHubToken = _gitHubToken;
-		}
-
-		if (_useLoggedInUser is not null)
-		{
-			options.UseLoggedInUser = _useLoggedInUser.Value;
-		}
 
 		return new CopilotSdkClientAdapter(new CopilotClient(options));
 	}

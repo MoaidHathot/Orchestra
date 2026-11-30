@@ -42,7 +42,7 @@ public class CopilotAgentBuilderTests
 		});
 		var config = agent.BuildSessionConfig();
 		config.EnableConfigDiscovery.Should().Be(expected);
-		config.EnableOnDemandInstructionDiscovery.Should().Be(expected);
+		config.Instructions.OnDemandDiscovery.Should().Be(expected);
 	}
 
 	private sealed class ConfigurationOnlyClientFactory : ICopilotClientFactory
@@ -56,11 +56,11 @@ public class CopilotAgentBuilderTests
 		public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 		public Task StopAsync() => Task.CompletedTask;
 		public Task PingAsync(string message, CancellationToken cancellationToken) => Task.CompletedTask;
-		public Task<ICopilotSession> CreateSessionAsync(GitHub.Copilot.SessionConfig config, CancellationToken cancellationToken) => throw new InvalidOperationException("Configuration test must not create a session.");
-		public Task<ICopilotSession> ResumeSessionAsync(string sessionId, GitHub.Copilot.ResumeSessionConfig config, CancellationToken cancellationToken) => throw new InvalidOperationException("Configuration test must not resume a session.");
+		public Task<ICopilotSession> CreateSessionAsync(Microsoft.Copilot.CreateSessionOptions config, CancellationToken cancellationToken) => throw new InvalidOperationException("Configuration test must not create a session.");
+		public Task<ICopilotSession> ResumeSessionAsync(string sessionId, Microsoft.Copilot.ResumeSessionOptions config, CancellationToken cancellationToken) => throw new InvalidOperationException("Configuration test must not resume a session.");
 		public Task<string?> GetLastSessionIdAsync(CancellationToken cancellationToken) => Task.FromResult<string?>(null);
 		public Task DeleteSessionAsync(string sessionId, CancellationToken cancellationToken) => Task.CompletedTask;
-		public Task<IReadOnlyList<GitHub.Copilot.ModelInfo>> ListModelsAsync(CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<GitHub.Copilot.ModelInfo>>([]);
+		public Task<IReadOnlyList<Microsoft.Copilot.Rpc.Model>> ListModelsAsync(CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<Microsoft.Copilot.Rpc.Model>>([]);
 		public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 	}
 

@@ -1,6 +1,6 @@
 using System.Threading.Channels;
 using FluentAssertions;
-using GitHub.Copilot;
+using Microsoft.Copilot;
 using NSubstitute;
 using Orchestra.Engine;
 
@@ -58,9 +58,9 @@ public class CopilotSessionHandlerTests
 			//     from int implicitly so the int parameter shape can stay).
 			//   * Duration is TimeSpan? — the fixture used a "seconds as double" convention
 			//     so we forward by constructing a TimeSpan from the seconds value.
-			//   * Cost is decorated with the GHCP001 evaluation-only diagnostic; we suppress
+			//   * Cost is decorated with the MCPSDK001 evaluation-only diagnostic; we suppress
 			//     locally because the field is wire-compatible with 0.3.0.
-#pragma warning disable GHCP001
+#pragma warning disable MCPSDK001
 			Data = new AssistantUsageData
 			{
 				Model = model,
@@ -71,7 +71,7 @@ public class CopilotSessionHandlerTests
 				Cost = cost,
 				Duration = TimeSpan.FromSeconds(durationSeconds),
 			}
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 		};
 
 	private static AssistantMessageDeltaEvent CreateMessageDeltaEvent(string deltaContent) => new()
@@ -2279,9 +2279,9 @@ public class CopilotSessionHandlerTests
 	public void HandleEvent_SessionCanvasOpened_DoesNotWriteEvent()
 	{
 		// Arrange — Canvas is an IDE UI surface for extension previews. N/A in a headless host.
-		// SessionCanvas* are experimental SDK surfaces (GHCP001); we only assert the handler ignores
+		// SessionCanvas* are experimental SDK surfaces (MCPSDK001); we only assert the handler ignores
 		// them, so construct a minimal valid instance.
-#pragma warning disable GHCP001
+#pragma warning disable MCPSDK001
 		var evt = new SessionCanvasOpenedEvent
 		{
 			Data = new SessionCanvasOpenedData
@@ -2291,7 +2291,7 @@ public class CopilotSessionHandlerTests
 				InstanceId = "inst-1",
 			}
 		};
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 
 		// Act
 		_handler.HandleEvent(evt);
@@ -2304,7 +2304,7 @@ public class CopilotSessionHandlerTests
 	public void HandleEvent_SessionCanvasRegistryChanged_DoesNotWriteEvent()
 	{
 		// Arrange — Companion to SessionCanvasOpenedEvent; tracks the canvas registry.
-#pragma warning disable GHCP001
+#pragma warning disable MCPSDK001
 		var evt = new SessionCanvasRegistryChangedEvent
 		{
 			Data = new SessionCanvasRegistryChangedData
@@ -2312,7 +2312,7 @@ public class CopilotSessionHandlerTests
 				Canvases = [],
 			}
 		};
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 
 		// Act
 		_handler.HandleEvent(evt);
@@ -2371,16 +2371,16 @@ public class CopilotSessionHandlerTests
 		// destructive ones) will skip the per-call approval gate until the session ends.
 		// We expect a Warning AgentEvent with DiagnosticType "session_permissions_widened"
 		// so the message lands in StepExecutionTrace.Warnings and the reporter stream.
-#pragma warning disable GHCP001 // SessionPermissionsChangedEvent / PermissionMode are evaluation-only SDK APIs.
+#pragma warning disable MCPSDK001 // SessionPermissionsChangedEvent / PermissionMode are evaluation-only SDK APIs.
 		var evt = new SessionPermissionsChangedEvent
 		{
 			Data = new SessionPermissionsChangedData
 			{
-				Mode = GitHub.Copilot.PermissionMode.AllowAll,
-				PreviousMode = GitHub.Copilot.PermissionMode.Manual,
+				Mode = Microsoft.Copilot.PermissionMode.AllowAll,
+				PreviousMode = Microsoft.Copilot.PermissionMode.Manual,
 			}
 		};
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 
 		// Act
 		_handler.HandleEvent(evt);
@@ -2402,16 +2402,16 @@ public class CopilotSessionHandlerTests
 		// alarming than the widening case (subsequent calls go back to the gated path)
 		// but we still emit an audit breadcrumb through the Info channel so the
 		// permission posture change is visible in operator dashboards.
-#pragma warning disable GHCP001 // SessionPermissionsChangedEvent / PermissionMode are evaluation-only SDK APIs.
+#pragma warning disable MCPSDK001 // SessionPermissionsChangedEvent / PermissionMode are evaluation-only SDK APIs.
 		var evt = new SessionPermissionsChangedEvent
 		{
 			Data = new SessionPermissionsChangedData
 			{
-				Mode = GitHub.Copilot.PermissionMode.Manual,
-				PreviousMode = GitHub.Copilot.PermissionMode.AllowAll,
+				Mode = Microsoft.Copilot.PermissionMode.Manual,
+				PreviousMode = Microsoft.Copilot.PermissionMode.AllowAll,
 			}
 		};
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 
 		// Act
 		_handler.HandleEvent(evt);
@@ -2432,16 +2432,16 @@ public class CopilotSessionHandlerTests
 		// Arrange — the SDK is expected to emit only on actual transitions, but field
 		// reports show occasional pings where current == previous. We silently drop
 		// these to keep the warnings list focused on real posture changes.
-#pragma warning disable GHCP001 // SessionPermissionsChangedEvent / PermissionMode are evaluation-only SDK APIs.
+#pragma warning disable MCPSDK001 // SessionPermissionsChangedEvent / PermissionMode are evaluation-only SDK APIs.
 		var evt = new SessionPermissionsChangedEvent
 		{
 			Data = new SessionPermissionsChangedData
 			{
-				Mode = GitHub.Copilot.PermissionMode.Manual,
-				PreviousMode = GitHub.Copilot.PermissionMode.Manual,
+				Mode = Microsoft.Copilot.PermissionMode.Manual,
+				PreviousMode = Microsoft.Copilot.PermissionMode.Manual,
 			}
 		};
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 
 		// Act
 		_handler.HandleEvent(evt);
@@ -2595,7 +2595,7 @@ public class CopilotSessionHandlerTests
 		// Arrange — SDK 1.0.0 added AssistantUsageData.InterTokenLatency (TimeSpan?).
 		// We project it to milliseconds on AgentEvent.InterTokenLatencyMs so consumers
 		// can graph streaming-perf without re-querying.
-#pragma warning disable GHCP001 // AssistantUsageData.Cost is marked evaluation-only
+#pragma warning disable MCPSDK001 // AssistantUsageData.Cost is marked evaluation-only
 		var evt = new AssistantUsageEvent
 		{
 			Data = new AssistantUsageData
@@ -2606,7 +2606,7 @@ public class CopilotSessionHandlerTests
 				InterTokenLatency = TimeSpan.FromMilliseconds(42),
 			}
 		};
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 
 		// Act
 		_handler.HandleEvent(evt);
@@ -2672,7 +2672,7 @@ public class CopilotSessionHandlerTests
 		// that replaces the per-usage QuotaSnapshots / TotalNanoAiu of 0.3.0. Handler
 		// must project it into AgentSessionShutdownSummary and expose via
 		// ShutdownSummary so CopilotAgent can include it in AgentResult.FinalUsage.
-#pragma warning disable GHCP001 // SessionShutdownData.TotalNanoAiu + ShutdownModelMetric.* are evaluation-only
+#pragma warning disable MCPSDK001 // SessionShutdownData.TotalNanoAiu + ShutdownModelMetric.* are evaluation-only
 		var evt = new SessionShutdownEvent
 		{
 			Data = new SessionShutdownData
@@ -2715,7 +2715,7 @@ public class CopilotSessionHandlerTests
 				}
 			}
 		};
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 
 		// Act
 		_handler.HandleEvent(evt);
@@ -2791,7 +2791,7 @@ public class CopilotSessionHandlerTests
 		//   1. Projects TimeToFirstToken (TimeSpan) -> AgentUsage.TimeToFirstTokenMs (double, ms).
 		//   2. Surfaces ReasoningTokens unchanged.
 		//   3. Leaves TotalNanoAiu/QuotaSnapshots null on the agent-level shape.
-#pragma warning disable GHCP001 // AssistantUsageData.Cost is marked evaluation-only by the SDK
+#pragma warning disable MCPSDK001 // AssistantUsageData.Cost is marked evaluation-only by the SDK
 		var evt = new AssistantUsageEvent
 		{
 			Data = new AssistantUsageData
@@ -2805,7 +2805,7 @@ public class CopilotSessionHandlerTests
 				Duration = TimeSpan.FromSeconds(4.2),
 			}
 		};
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 
 		// Act
 		_handler.HandleEvent(evt);
@@ -2860,7 +2860,7 @@ public class CopilotSessionHandlerTests
 	// SDK 1.0.0 emits PermissionRequestedEvent / PermissionCompletedEvent around every
 	// side-effectful action (read, write, shell, url, mcp, memory, customTool, hook,
 	// extensionManagement, extensionPermissionAccess). Orchestra wires
-	// OnPermissionRequest = PermissionHandler.ApproveAll, so the practical effect is
+	// Permissions = { OnRequest = PermissionHandler.ApproveAll }, so the practical effect is
 	// "always approved" — but the audit trail captures exactly what the agent was
 	// permitted to do, which is invaluable for compliance / forensic review.
 	//

@@ -479,6 +479,7 @@
           "type": "object",
           "description": "JSON Schema for successful output, including output handlers. Copilot constrains generation natively; OpenCode uses schema guidance. Orchestra validates both strictly. Immediate-stop engine tools are omitted internally. Omit for ordinary text."
         },
+        "mcpPurpose": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Static operator-facing reason for MCP access. Omit sensitive data." },
         "capturePlans": {
           "type": "boolean",
           "description": "Capture this step's provider-published task lists and plan documents. Inherits defaultCapturePlans (true). Observational; does not select native plan mode or require a plan."

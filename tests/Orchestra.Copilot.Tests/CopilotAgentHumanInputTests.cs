@@ -1,6 +1,6 @@
-#pragma warning disable GHCP001 // UIElicitationResponseAction is an evaluation-only SDK API.
+#pragma warning disable MCPSDK001 // UIElicitationResponseAction is an evaluation-only SDK API.
 using FluentAssertions;
-using GitHub.Copilot;
+using Microsoft.Copilot;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Orchestra.Engine;
@@ -19,7 +19,7 @@ public class CopilotAgentHumanInputTests
 	private static CopilotAgent CreateAgent(bool humanInput, EngineToolContext? engineToolContext)
 	{
 		return new CopilotAgent(
-			clientPool: new FixedCopilotClientPool(new CopilotSdkClientAdapter(new CopilotClient(), ownsClient: false)),
+			clientPool: new FixedCopilotClientPool(new CopilotSdkClientAdapter(new CopilotClient(new() { Mode = CopilotClientMode.CodingAgent }), ownsClient: false)),
 			model: "test-model",
 			systemPrompt: null,
 			mcps: [],
@@ -57,9 +57,9 @@ public class CopilotAgentHumanInputTests
 	{
 		var config = CreateAgent(humanInput: false, engineToolContext: Context(new StubWaiter())).BuildSessionConfig();
 
-		config.OnElicitationRequest.Should().BeNull();
-		config.OnExitPlanModeRequest.Should().BeNull();
-		config.OnUserInputRequest.Should().BeNull();
+		config.Interaction.OnElicitationRequest.Should().BeNull();
+		config.Interaction.OnExitPlanModeRequest.Should().BeNull();
+		config.Interaction.OnUserInputRequest.Should().BeNull();
 	}
 
 	[Fact]
@@ -67,9 +67,9 @@ public class CopilotAgentHumanInputTests
 	{
 		var config = CreateAgent(humanInput: true, engineToolContext: null).BuildSessionConfig();
 
-		config.OnElicitationRequest.Should().BeNull();
-		config.OnExitPlanModeRequest.Should().BeNull();
-		config.OnUserInputRequest.Should().BeNull();
+		config.Interaction.OnElicitationRequest.Should().BeNull();
+		config.Interaction.OnExitPlanModeRequest.Should().BeNull();
+		config.Interaction.OnUserInputRequest.Should().BeNull();
 	}
 
 	[Fact]
@@ -78,23 +78,23 @@ public class CopilotAgentHumanInputTests
 		var waiter = new StubWaiter();
 		var agent = CreateAgent(humanInput: true, engineToolContext: Context(waiter));
 		var config = agent.BuildSessionConfig();
-		config.OnUserInputRequest.Should().NotBeNull();
-		var responseTask = config.OnUserInputRequest!(new UserInputRequest { Question = "Which region?", Choices = ["east", "west"] }, new UserInputInvocation { SessionId = "session" });
+		config.Interaction.OnUserInputRequest.Should().NotBeNull();
+		var responseTask = config.Interaction.OnUserInputRequest!(new UserInputRequest { Question = "Which region?", Choices = ["east", "west"] }, new UserInputInvocation { SessionId = "session" });
 		await waiter.WaitForRegistration();
 		waiter.Complete(new UserInputResponse { Choice = "west", RespondedAt = DateTimeOffset.UtcNow });
 		var response = await responseTask;
 		response.Answer.Should().Be("west");
 		response.WasFreeform.Should().BeFalse();
-		agent.BuildResumeSessionConfig(config).OnUserInputRequest.Should().BeSameAs(config.OnUserInputRequest);
-		config.EnableSessionStore.Should().BeFalse();
-		config.Memory!.Enabled.Should().BeFalse("human interaction must not enable persistent recall");
+		agent.BuildResumeSessionConfig(config).Interaction.OnUserInputRequest.Should().BeSameAs(config.Interaction.OnUserInputRequest);
+		config.State.EnableCrossSessionStore.Should().BeFalse();
+		config.State.Memory!.Enabled.Should().BeFalse("human interaction must not enable persistent recall");
 	}
 
 	[Fact]
 	public async Task NativeAskUser_MissingRunIdentity_DoesNotInventAnOperatorAnswer()
 	{
 		var config = CreateAgent(humanInput: true, engineToolContext: new EngineToolContext()).BuildSessionConfig();
-		var ask = () => config.OnUserInputRequest!(new UserInputRequest { Question = "Which region?" }, new UserInputInvocation { SessionId = "session" });
+		var ask = () => config.Interaction.OnUserInputRequest!(new UserInputRequest { Question = "Which region?" }, new UserInputInvocation { SessionId = "session" });
 		await ask.Should().ThrowAsync<InvalidOperationException>().WithMessage("*operator context*");
 	}
 
@@ -103,14 +103,14 @@ public class CopilotAgentHumanInputTests
 	{
 		var waiter = new StubWaiter();
 		var config = CreateAgent(humanInput: true, engineToolContext: Context(waiter)).BuildSessionConfig();
-		config.OnElicitationRequest.Should().NotBeNull();
+		config.Interaction.OnElicitationRequest.Should().NotBeNull();
 
-		var resultTask = config.OnElicitationRequest!(new ElicitationContext { Message = "What tone?" });
+		var resultTask = config.Interaction.OnElicitationRequest!(new ElicitationContext { Message = "What tone?" });
 		await waiter.WaitForRegistration();
 		waiter.Complete(new UserInputResponse { Reply = "friendly", RespondedAt = DateTimeOffset.UtcNow });
 
 		var result = await resultTask;
-		result.Action.Value.Should().Be(GitHub.Copilot.Rpc.UIElicitationResponseAction.Accept.Value);
+		result.Action.Value.Should().Be(Microsoft.Copilot.Rpc.UIElicitationResponseAction.Accept.Value);
 		result.Content.Should().ContainKey("response");
 		var response = result.Content!["response"];
 		response.Should().NotBeNull();
@@ -122,9 +122,9 @@ public class CopilotAgentHumanInputTests
 	{
 		var waiter = new StubWaiter();
 		var config = CreateAgent(humanInput: true, engineToolContext: Context(waiter)).BuildSessionConfig();
-		config.OnExitPlanModeRequest.Should().NotBeNull();
+		config.Interaction.OnExitPlanModeRequest.Should().NotBeNull();
 
-		var resultTask = config.OnExitPlanModeRequest!(
+		var resultTask = config.Interaction.OnExitPlanModeRequest!(
 			new ExitPlanModeRequest { Summary = "Plan", PlanContent = "Steps" },
 			new ExitPlanModeInvocation { SessionId = "s" });
 		await waiter.WaitForRegistration();
@@ -140,7 +140,7 @@ public class CopilotAgentHumanInputTests
 		var waiter = new StubWaiter();
 		var config = CreateAgent(humanInput: true, engineToolContext: Context(waiter)).BuildSessionConfig();
 
-		var resultTask = config.OnExitPlanModeRequest!(
+		var resultTask = config.Interaction.OnExitPlanModeRequest!(
 			new ExitPlanModeRequest { Summary = "Plan" },
 			new ExitPlanModeInvocation { SessionId = "s" });
 		await waiter.WaitForRegistration();

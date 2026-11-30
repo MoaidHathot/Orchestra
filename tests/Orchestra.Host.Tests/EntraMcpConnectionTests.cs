@@ -6,6 +6,8 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Orchestra.Engine;
 using Orchestra.Host.Mcp;
+using Microsoft.AspNetCore.Builder;
+using ModelContextProtocol.Client;
 using Xunit;
 
 namespace Orchestra.Host.Tests;
@@ -107,6 +109,59 @@ public class EntraMcpConnectionTests : IDisposable
 		mock.InteractiveStarts.Should().Be(1);
 	}
 
+	[Fact]
+	public async Task ApprovedLease_CallsRealMcpTransport_AuditsRefreshAndStopsOnRevocation()
+	{
+		var server = Parse(Entry.Replace("\"type\":\"entra\"", "\"type\":\"entra\",\"approvalInbox\":true"));
+		var fakeIdentity = new RecordingCredential(); var credentials = new EntraMcpCredentials(_directory, _ => fakeIdentity);
+		await credentials.ConnectAsync(server, default); // Fake public client, no identity provider or real tokens.
+		using var inbox = new AuthenticationInbox(_directory, credentials, NullLogger<AuthenticationInbox>.Instance, new string('a', 64), TimeSpan.FromSeconds(20));
+		await using var upstream = McpProxyToolIsolationTests.BuildTestMcpServer(0, ["ask", "retrieve", "other"]);
+		int authenticated = 0;
+		upstream.Use(async (http, next) =>
+		{
+			if (!http.Request.Headers.Authorization.ToString().StartsWith("Bearer fake-access-token-", StringComparison.Ordinal) || http.Request.Headers.ContainsKey("X-Orchestra-Mcp-Lease"))
+			{ http.Response.StatusCode = 401; return; }
+			Interlocked.Increment(ref authenticated); await next();
+		});
+		await upstream.StartAsync();
+		try
+		{
+			await using var manager = new LoopbackManager(inbox, credentials, upstream.Urls.Single() + "/mcp");
+			await manager.InitializeAsync([server]); var route = manager.Resolve([server]).Single();
+			var request = new McpStepRequester("review", "1", "run-1", "context", "scheduler", "Get review context", "review.yaml", "hash");
+			var admission = manager.AdmitAsync(request, [server], default);
+			var pending = inbox.Snapshot().Pending.Single(); await inbox.DecideAsync(pending.Id, pending.Group!, "remember", default);
+			using var lease = (await admission)!; var bound = (RemoteMcp)lease.Bind(route);
+			using var http = new HttpClient(); (await http.GetAsync(bound.Endpoint)).StatusCode.Should().Be(System.Net.HttpStatusCode.Forbidden);
+			(await http.GetAsync(bound.Endpoint[..bound.Endpoint.LastIndexOf('/')])).StatusCode.Should().Be(System.Net.HttpStatusCode.NotFound);
+			await using var client = await McpClient.CreateAsync(new HttpClientTransport(new() { Endpoint = new Uri(bound.Endpoint), AdditionalHeaders = bound.Headers, TransportMode = HttpTransportMode.StreamableHttp }));
+			(await client.ListToolsAsync()).Select(t => t.Name).Should().BeEquivalentTo(["ask", "retrieve"]);
+			(await client.CallToolAsync("ask")).IsError.Should().NotBe(true);
+			authenticated.Should().BeGreaterThan(1);
+			inbox.Snapshot().History.Should().Contain(e => e.Request.State == "TokenAcquiredSilently" && e.Request.Requester.RunId == "run-1");
+			// The upstream MCP client is shared. Token requests during a tool call must carry
+			// the CURRENT downstream step, not the execution context of the first initialize.
+			using var second = (await manager.AdmitAsync(request with { RunId = "run-2" }, [server], default))!;
+			var otherRoute = (RemoteMcp)second.Bind(route);
+			await using var otherClient = await McpClient.CreateAsync(new HttpClientTransport(new() { Endpoint = new Uri(bound.Endpoint), AdditionalHeaders = otherRoute.Headers, TransportMode = HttpTransportMode.StreamableHttp }));
+			var lastSeq = inbox.Snapshot().History[0].Sequence;
+			(await Task.WhenAll(client.CallToolAsync("ask").AsTask(), otherClient.CallToolAsync("retrieve").AsTask())).Should().OnlyContain(r => r.IsError != true);
+			inbox.Snapshot().History.Where(e => e.Sequence > lastSeq && e.Request.State == "TokenAcquiredSilently" && e.Request.Tool is not null)
+				.Select(e => e.Request.Requester.RunId + ":" + e.Request.Tool).Distinct().Should().BeEquivalentTo(["run-1:ask", "run-2:retrieve"]);
+			inbox.Revoke(inbox.Snapshot().Rules.Single().Id);
+			using var replay = new HttpRequestMessage(HttpMethod.Get, bound.Endpoint);
+			foreach (var pair in bound.Headers) replay.Headers.TryAddWithoutValidation(pair.Key, pair.Value);
+			(await http.SendAsync(replay)).StatusCode.Should().Be(System.Net.HttpStatusCode.Forbidden);
+			fakeIdentity.InteractiveStarts.Should().Be(1);
+		}
+		finally { await upstream.StopAsync(); }
+	}
+	private sealed class LoopbackManager(AuthenticationInbox inbox, EntraMcpCredentials credentials, string fixture)
+		: McpManager(NullLogger<McpManager>.Instance, inbox: inbox, credentials: credentials)
+	{
+		internal override string TransportEndpoint(RemoteMcp definition) => fixture;
+	}
 	private sealed class RecordingCredential : InteractiveBrowserCredential
 	{
 		public int InteractiveStarts { get; private set; }

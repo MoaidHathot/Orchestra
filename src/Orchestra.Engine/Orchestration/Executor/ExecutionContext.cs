@@ -18,6 +18,7 @@ public class OrchestrationExecutionContext
 	/// accessible via <c>{{orchestration.name}}</c>, <c>{{orchestration.runId}}</c>, etc.
 	/// </summary>
 	public required OrchestrationInfo OrchestrationInfo { get; init; }
+	public string? DefinitionHash { get; init; }
 
 	/// <summary>
 	/// Root execution id of the nesting chain this orchestration is part of. Equals

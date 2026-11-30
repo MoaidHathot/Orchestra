@@ -1,5 +1,5 @@
 using FluentAssertions;
-using GitHub.Copilot;
+using Microsoft.Copilot;
 using Microsoft.Extensions.Logging.Abstractions;
 using Orchestra.Engine;
 
@@ -172,11 +172,11 @@ public class CopilotClientPoolTests
 		}
 
 		public Task PingAsync(string message, CancellationToken cancellationToken) => Task.CompletedTask;
-		public Task<ICopilotSession> CreateSessionAsync(SessionConfig config, CancellationToken cancellationToken) => throw new NotSupportedException();
-		public Task<ICopilotSession> ResumeSessionAsync(string sessionId, ResumeSessionConfig config, CancellationToken cancellationToken) => throw new NotSupportedException();
+		public Task<ICopilotSession> CreateSessionAsync(CreateSessionOptions config, CancellationToken cancellationToken) => throw new NotSupportedException();
+		public Task<ICopilotSession> ResumeSessionAsync(string sessionId, ResumeSessionOptions config, CancellationToken cancellationToken) => throw new NotSupportedException();
 		public Task<string?> GetLastSessionIdAsync(CancellationToken cancellationToken) => Task.FromResult<string?>(null);
 		public Task DeleteSessionAsync(string sessionId, CancellationToken cancellationToken) => Task.CompletedTask;
-		public Task<IReadOnlyList<ModelInfo>> ListModelsAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+		public Task<IReadOnlyList<Microsoft.Copilot.Rpc.Model>> ListModelsAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
 
 		public ValueTask DisposeAsync()
 		{

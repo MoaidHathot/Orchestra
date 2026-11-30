@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using FluentAssertions;
-using GitHub.Copilot;
+using Microsoft.Copilot;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Orchestra.Engine;
@@ -21,15 +21,17 @@ namespace Orchestra.Copilot.Tests;
 [Trait("Category", "E2E")]
 public class CopilotClientE2ETests : IAsyncLifetime
 {
+	private static string Model => Environment.GetEnvironmentVariable("ORCHESTRA_COPILOT_TEST_MODEL") ?? "claude-opus-4.8";
 	private CopilotClient _client = null!;
 	private readonly ILoggerFactory _loggerFactory = NullLoggerFactory.Instance;
 
 	public async Task InitializeAsync()
 	{
-		// SDK 1.0.0 removed the parameterless CopilotClient() constructor; we now
-		// must hand it an options instance (an empty one is fine — the SDK will
-		// look up the bundled CLI binary via its props-driven RID resolution).
-		_client = new CopilotClient(new CopilotClientOptions());
+		_client = new CopilotClient(new()
+		{
+			Mode = CopilotClientMode.CodingAgent,
+			Runtime = RuntimeConnection.ForSpawnedStdio(await CopilotCliBootstrap.EnsureRuntimeAsync()),
+		});
 		await _client.StartAsync();
 	}
 
@@ -47,10 +49,10 @@ public class CopilotClientE2ETests : IAsyncLifetime
 		var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		string? assistantContent = null;
 
-		var config = new SessionConfig
+		var config = new CreateSessionOptions
 		{
-			Model = "claude-opus-4.6",
-			OnPermissionRequest = PermissionHandler.ApproveAll,
+			Model = Model,
+			Permissions = { OnRequest = PermissionHandler.ApproveAll },
 		};
 
 		// Act
@@ -85,10 +87,10 @@ public class CopilotClientE2ETests : IAsyncLifetime
 		// This is the critical test. The user reports that after the first session
 		// completes, subsequent sessions on the same client receive no events.
 
-		var config = new SessionConfig
+		var config = new CreateSessionOptions
 		{
-			Model = "claude-opus-4.6",
-			OnPermissionRequest = PermissionHandler.ApproveAll,
+			Model = Model,
+			Permissions = { OnRequest = PermissionHandler.ApproveAll },
 		};
 
 		// --- Session 1 ---
@@ -155,10 +157,10 @@ public class CopilotClientE2ETests : IAsyncLifetime
 	public async Task ThreeSequentialSessions_AllReceiveEvents()
 	{
 		// Extended version: verify 3 sequential sessions all work
-		var config = new SessionConfig
+		var config = new CreateSessionOptions
 		{
-			Model = "claude-opus-4.6",
-			OnPermissionRequest = PermissionHandler.ApproveAll,
+			Model = Model,
+			Permissions = { OnRequest = PermissionHandler.ApproveAll },
 		};
 
 		for (var i = 1; i <= 3; i++)
@@ -194,10 +196,10 @@ public class CopilotClientE2ETests : IAsyncLifetime
 	public async Task ConcurrentSessions_AllReceiveEvents()
 	{
 		// Verify multiple sessions running in parallel on the same client
-		var config = new SessionConfig
+		var config = new CreateSessionOptions
 		{
-			Model = "claude-opus-4.6",
-			OnPermissionRequest = PermissionHandler.ApproveAll,
+			Model = Model,
+			Permissions = { OnRequest = PermissionHandler.ApproveAll },
 		};
 
 		var results = new ConcurrentDictionary<int, string>();
@@ -255,7 +257,7 @@ public class CopilotClientE2ETests : IAsyncLifetime
 
 		// Step 1
 		var agent1 = await builder
-			.WithModel("claude-opus-4.6")
+			.WithModel(Model)
 			.WithReporter(NullOrchestrationReporter.Instance)
 			.BuildAgentAsync();
 
@@ -272,7 +274,7 @@ public class CopilotClientE2ETests : IAsyncLifetime
 
 		// Step 2 — on the same builder (same client)
 		var agent2 = await builder
-			.WithModel("claude-opus-4.6")
+			.WithModel(Model)
 			.WithReporter(NullOrchestrationReporter.Instance)
 			.BuildAgentAsync();
 
@@ -323,7 +325,7 @@ public class CopilotClientE2ETests : IAsyncLifetime
 
 			// --- Input handler agent inside the run scope ---
 			var inputAgent = await builder
-				.WithModel("claude-opus-4.6")
+				.WithModel(Model)
 				.WithReporter(NullOrchestrationReporter.Instance)
 				.BuildAgentAsync();
 
@@ -338,7 +340,7 @@ public class CopilotClientE2ETests : IAsyncLifetime
 
 			// --- Step agent inside the SAME run scope ---
 			var stepAgent = await builder
-				.WithModel("claude-opus-4.6")
+				.WithModel(Model)
 				.WithReporter(NullOrchestrationReporter.Instance)
 				.BuildAgentAsync();
 
@@ -379,7 +381,7 @@ public class CopilotClientE2ETests : IAsyncLifetime
 
 		// Step 1 within the run scope
 		var agent1 = await builder
-			.WithModel("claude-opus-4.6")
+			.WithModel(Model)
 			.WithReporter(NullOrchestrationReporter.Instance)
 			.BuildAgentAsync();
 
@@ -391,7 +393,7 @@ public class CopilotClientE2ETests : IAsyncLifetime
 
 		// Step 2 within the same run scope (same client)
 		var agent2 = await builder
-			.WithModel("claude-opus-4.6")
+			.WithModel(Model)
 			.WithReporter(NullOrchestrationReporter.Instance)
 			.BuildAgentAsync();
 

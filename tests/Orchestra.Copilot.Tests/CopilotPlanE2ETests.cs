@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using FluentAssertions;
-using GitHub.Copilot;
+using Microsoft.Copilot;
 using Microsoft.Extensions.Logging.Abstractions;
 using Orchestra.Engine;
 
@@ -19,9 +19,8 @@ public class CopilotPlanE2ETests
 		var observations = new List<AgentPlanSnapshot>();
 		try
 		{
-			var cli = await CopilotCliBootstrap.EnsureAsync();
 			await using var builder = new CopilotAgentBuilder(NullLoggerFactory.Instance,
-				new CopilotAgentPoolOptions { DefaultMaxInstancesPerRun = 1, CliSwapBudgetPerStep = 0 }, new Factory(cli, root));
+				new CopilotAgentPoolOptions { DefaultMaxInstancesPerRun = 1, CliSwapBudgetPerStep = 0 }, new CopilotSdkClientFactory(baseDirectory: root));
 			await using var scope = await builder.CreateRunScopeAsync();
 			var agent = await builder.BuildAgentAsync(new AgentBuildConfig { Model = Model, WorkingDirectory = root, SystemPrompt = "", SystemPromptMode = SystemPromptMode.Append });
 			using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
@@ -48,18 +47,17 @@ public class CopilotPlanE2ETests
 		var observations = new ConcurrentQueue<AgentPlanSnapshot>();
 		try
 		{
-			var cli = await CopilotCliBootstrap.EnsureAsync();
-			await using var client = new CopilotClient(new CopilotClientOptions { Connection = RuntimeConnection.ForStdio(cli), BaseDirectory = root });
+			var cli = await CopilotCliBootstrap.EnsureRuntimeAsync();
+			await using var client = new CopilotClient(new() { Mode = CopilotClientMode.CodingAgent, Runtime = RuntimeConnection.ForSpawnedStdio(cli, baseDirectory: root) });
 			using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
 			await client.StartAsync(timeout.Token);
 			AgentPlanMonitor? monitor = null;
-			await using var session = await client.CreateSessionAsync(new SessionConfig
+			await using var session = await client.CreateSessionAsync(new CreateSessionOptions
 			{
 				Model = Model,
-				OnPermissionRequest = PermissionHandler.ApproveAll,
-				Memory = new MemoryConfiguration { Enabled = false },
-				EnableSessionStore = false,
-				OnEvent = evt => { if (evt is SessionPlanChangedEvent) monitor?.RequestRefresh(); },
+				Permissions = { OnRequest = PermissionHandler.ApproveAll },
+				State = { Memory = new MemoryConfiguration { Enabled = false }, EnableCrossSessionStore = false },
+				Events = { OnEvent = evt => { if (evt is SessionPlanChangedEvent) monitor?.RequestRefresh(); } },
 			}, timeout.Token);
 			var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 			var deleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -72,12 +70,12 @@ public class CopilotPlanE2ETests
 					deleted.TrySetResult();
 			}, NullLogger.Instance);
 			await using var monitorLifetime = monitor;
-#pragma warning disable GHCP001
+#pragma warning disable MCPSDK001
 			await session.Rpc.Plan.UpdateAsync("# Plan\nVerify the result.", timeout.Token);
 			await changed.Task.WaitAsync(timeout.Token);
 			await session.Rpc.Plan.DeleteAsync(timeout.Token);
 			await deleted.Task.WaitAsync(timeout.Token);
-#pragma warning restore GHCP001
+#pragma warning restore MCPSDK001
 		}
 		finally { SaveEvidence("copilot-document", observations); Directory.Delete(root, true); }
 	}
@@ -88,9 +86,5 @@ public class CopilotPlanE2ETests
 			return;
 		Directory.CreateDirectory(directory);
 		File.WriteAllText(Path.Combine(directory, name + "-" + Guid.NewGuid().ToString("N") + ".json"), JsonSerializer.Serialize(observations));
-	}
-	private sealed class Factory(string cli, string home) : ICopilotClientFactory
-	{
-		public ICopilotClient CreateClient() => new CopilotSdkClientAdapter(new CopilotClient(new CopilotClientOptions { Connection = RuntimeConnection.ForStdio(cli), BaseDirectory = home }));
 	}
 }

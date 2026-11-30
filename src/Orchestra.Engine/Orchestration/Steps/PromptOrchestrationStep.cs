@@ -15,18 +15,20 @@ public class PromptOrchestrationStep : OrchestrationStep
 	/// provider. Lets a single orchestration mix providers across steps.
 	/// </summary>
 	public string? Provider { get; init; }
+	/// <summary>Short static explanation for an operator reviewing this step's MCP access. Do not include inputs or secrets.</summary>
+	public string? McpPurpose { get; init; }
 
 	public ReasoningLevel? ReasoningLevel { get; init; }
 
 	/// <summary>
 	/// Optional verbosity for the model's reasoning summary (none / concise / detailed).
-	/// Maps onto the Copilot SDK's <c>SessionConfig.ReasoningSummary</c>. Null = provider default.
+	/// Maps onto the Copilot SDK's <c>Inference.ReasoningSummary</c>. Null = provider default.
 	/// </summary>
 	public ReasoningSummaryLevel? ReasoningSummary { get; init; }
 
 	/// <summary>
 	/// Optional context-window tier (default / longContext). Maps onto the Copilot SDK's
-	/// <c>SessionConfig.ContextTier</c>. Null = provider default.
+	/// <c>Inference.ContextTier</c>. Null = provider default.
 	/// </summary>
 	public ContextTier? ContextTier { get; init; }
 

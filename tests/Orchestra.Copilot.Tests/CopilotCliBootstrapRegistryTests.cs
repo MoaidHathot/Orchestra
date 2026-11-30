@@ -182,10 +182,9 @@ public class CopilotCliBootstrapRegistryTests
 	// ---- URL + message composition -----------------------------------------------------
 
 	[Fact]
-	public void BuildDownloadUrl_MatchesTheSdkMsbuildLayout()
+	public void BuildDownloadUrl_UsesTheStandaloneCliNpmPackage()
 	{
-		// Mirrors _CopilotDownloadUrl in GitHub.Copilot.SDK.targets, which is what the SDK's own
-		// build-time download hits; the two must agree so a mirror that works for one works for both.
+		// The SDK moved to Microsoft.Copilot.SDK; the standalone CLI is still published under @github.
 		CopilotCliBootstrap.BuildDownloadUrl("https://mirror.example/npm/", "win32-x64", "1.2.3")
 			.Should().Be("https://mirror.example/npm/@github/copilot-win32-x64/-/copilot-win32-x64-1.2.3.tgz");
 	}
