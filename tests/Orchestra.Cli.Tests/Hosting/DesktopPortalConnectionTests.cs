@@ -32,9 +32,14 @@ public class DesktopPortalConnectionTests
 				while (!end.IsCancellationRequested)
 				{
 					using var pipe = new NamedPipeServerStream(profile.PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-					await pipe.WaitForConnectionAsync(end.Token);
 					var cmd = new byte[1];
-					if (await pipe.ReadAsync(cmd, end.Token) == 0) continue; // rejected before writing
+					try
+					{
+						await pipe.WaitForConnectionAsync(end.Token);
+						if (await pipe.ReadAsync(cmd, end.Token) == 0) continue; // rejected before writing
+					}
+					catch (IOException ex) when (OperatingSystem.IsWindows() && (ex.HResult & 0xffff) is 109 or 232 or 233)
+					{ continue; } // A rejected peer may close before the pending accept/read completes.
 					commands.Enqueue(cmd[0]);
 					// Exactly the old wire shape: no InstanceId or running count.
 					var json = JsonSerializer.SerializeToUtf8Bytes(new { old.Pid, State = cmd[0] == 2 ? "stopping" : "ready", old.Url, old.Background });
@@ -65,9 +70,9 @@ public class DesktopPortalConnectionTests
 		}
 		finally
 		{
-			await end.CancelAsync(); await server;
-			if (!unrelated.HasExited) { unrelated.Kill(true); await unrelated.WaitForExitAsync(); }
-			dir.Delete(true);
+			await end.CancelAsync();
+			try { await server; }
+			finally { if (!unrelated.HasExited) { unrelated.Kill(true); await unrelated.WaitForExitAsync(); } dir.Delete(true); }
 		}
 	}
 }
