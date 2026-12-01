@@ -27,7 +27,7 @@ internal static class PortalApp
 	/// Kestrel actually bound once the server is listening (so <c>--open</c> can launch a browser
 	/// at the real port even when 0 or a config default was used).
 	/// </summary>
-	public static async Task RunAsync(string[] args, Type loggerCategoryType, bool useAppBaseContentRoot, Action<IReadOnlyList<string>>? onStarted)
+	public static async Task RunAsync(string[] args, Type loggerCategoryType, bool useAppBaseContentRoot, Action<IReadOnlyList<string>>? onStarted, bool background = false)
 	{
 		ConfigureThreadPool();
 		var orchestraConfig = OrchestraConfigLoader.Load();
@@ -102,7 +102,10 @@ internal static class PortalApp
 			.Register(new WorkspaceInspectionTool(() => sp.GetRequiredService<WorkspaceSettingsStore>(), () => sp.GetRequiredService<Host.Registry.OrchestrationRegistry>()))
 			.Register(new WorkspaceSettingsValidationTool(() => sp.GetRequiredService<WorkspaceSettingsStore>())));
 
+		await using var instance = new PortalInstance();
 		await using var app = builder.Build();
+		// Claim before InitializeOrchestraHostAsync can clean up or launch any sidecar processes.
+		if (background || !app.Environment.IsEnvironment("Testing")) instance.Claim(PortalProfile.Current(), background, app.Lifetime);
 
 		await app.Services.InitializeOrchestraHostAsync();
 		_ = app.Services.GetRequiredService<WorkspaceSettingsStore>(); // Capture config provenance in the host's startup context.
@@ -122,15 +125,12 @@ internal static class PortalApp
 		app.MapWorkspaceApi();
 		MapPortalEndpoints(app);
 
-		if (onStarted is not null)
+		app.Lifetime.ApplicationStarted.Register(() =>
 		{
-			app.Lifetime.ApplicationStarted.Register(() =>
-			{
-				var addresses = app.Services.GetService<IServer>()?.Features.Get<IServerAddressesFeature>()?.Addresses.ToArray()
-					?? app.Urls.ToArray();
-				onStarted(addresses);
-			});
-		}
+			var addresses = app.Services.GetService<IServer>()?.Features.Get<IServerAddressesFeature>()?.Addresses.ToArray() ?? app.Urls.ToArray();
+			instance.Ready(addresses);
+			onStarted?.Invoke(addresses);
+		});
 
 		await app.RunAsync();
 	}

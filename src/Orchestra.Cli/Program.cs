@@ -19,6 +19,9 @@ public class Program
 {
 	public static int Main(string[] args)
 	{
+		// Private re-entry for a detached local host. The public `open` verb owns validation and discovery.
+		if (args is [Hosting.PortalLauncher.ChildVerb, var configPath, var bindings])
+			return Hosting.PortalLauncher.RunBackgroundAsync(configPath, bindings).GetAwaiter().GetResult();
 		// A bare `orchestra` on an unconfigured machine gets a short "start here" banner instead
 		// of the full verb list. Handled here rather than in Configure so the command map that
 		// CommandAppTester exercises is untouched.
@@ -157,6 +160,9 @@ public class Program
 			.WithExample("logs", "--lines", "500", "--format", "json");
 
 		// ── Host / tooling ───────────────────────────────────────────────────────
+		config.AddCommand<OpenCommand>("open")
+			.WithDescription("Open the local Orchestra app, starting its Portal and services only if needed.")
+			.WithExample("open").WithExample("open", "--install-shortcut").WithExample("open", "--stop");
 		config.AddCommand<PortalCommand>("portal")
 			.WithDescription("Launch the Orchestra host + Portal web UI (long-running).")
 			.WithExample("portal")

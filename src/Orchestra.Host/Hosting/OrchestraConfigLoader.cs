@@ -414,9 +414,7 @@ public static class OrchestraConfigLoader
 
 		try
 		{
-			var json = File.ReadAllText(configPath);
-			json = EnvironmentVariableExpander.Expand(json, configPath);
-			return JsonSerializer.Deserialize<OrchestraConfigFile>(json, JsonOptions);
+			return ReadConfigFile(configPath);
 		}
 		catch (EnvironmentVariableExpansionException ex)
 		{
@@ -429,6 +427,11 @@ public static class OrchestraConfigLoader
 			return null;
 		}
 	}
+
+	/// <summary>Strictly read the selected configuration without changing process-wide discovery or starting services.</summary>
+	public static OrchestraConfigFile ReadConfigFile(string path) =>
+		JsonSerializer.Deserialize<OrchestraConfigFile>(EnvironmentVariableExpander.Expand(File.ReadAllText(path), path), JsonOptions)
+		?? throw new JsonException($"Empty Orchestra configuration: {path}");
 
 	/// <summary>
 	/// Resolves the effective <c>dataPath</c> configured in the discovered <c>orchestra.json</c>,
