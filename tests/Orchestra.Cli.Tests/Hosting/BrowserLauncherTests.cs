@@ -11,6 +11,17 @@ namespace Orchestra.Cli.Tests.Hosting;
 public class BrowserLauncherTests
 {
 	[Theory]
+	[InlineData("http://*:5100", "http://localhost:5100")]
+	[InlineData("http://+:5100", "http://localhost:5100")]
+	[InlineData("http://[::]:5100", "http://localhost:5100")]
+	[InlineData("http://[::1]:5100", "http://[::1]:5100")]
+	[InlineData("https://example.test/", null)]
+	[InlineData("http://user:password@localhost:5100", null)]
+	[InlineData("http://localhost:0", null)]
+	public void LocalHandshakeAcceptsOnlyBrowsableLoopbackOrigins(string reported, string? expected)
+		=> Orchestra.Portal.PortalProfile.LocalOrigin(reported).Should().Be(expected);
+
+	[Theory]
 	[InlineData("http://0.0.0.0:5000", "http://localhost:5000")]
 	[InlineData("http://[::]:5000", "http://localhost:5000")]
 	[InlineData("http://+:5000", "http://localhost:5000")]

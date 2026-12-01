@@ -40,7 +40,7 @@ public sealed class OpenCommand : AsyncCommand<OpenSettings>
 		try
 		{
 			var instance = await PortalLauncher.OpenAsync(profile, settings.Stop, deadline.Token);
-			if (settings.Stop) { Console.WriteLine("Background Portal stopped."); return 0; }
+			if (settings.Stop) { Console.WriteLine(instance is null ? "No background Portal is running for this configuration." : "Background Portal stopped."); return 0; }
 			var url = instance?.Url ?? throw new InvalidOperationException("The Portal has no browsable loopback address.");
 			if (settings.PrintUrl) { Console.WriteLine(url); return 0; }
 			if ((!settings.Browser && AppWindow.TryOpen(url)) || BrowserLauncher.TryOpen(url)) return 0;

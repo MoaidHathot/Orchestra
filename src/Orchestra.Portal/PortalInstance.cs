@@ -23,7 +23,12 @@ internal sealed class PortalProfile
 		var identity = root + "\n" + ConfigPath;
 		if (OperatingSystem.IsWindows()) identity = identity.ToUpperInvariant();
 		var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..32];
-		DirectoryPath = Path.Combine(root, hash); PipeName = "orchestra-portal-" + hash;
+		DirectoryPath = Path.Combine(root, hash);
+		var socket = Path.Combine(DirectoryPath, "portal.sock");
+		// Unix pipe names otherwise get a TMPDIR-dependent prefix; macOS sockaddr_un paths
+		// can be only 103 bytes. A shortcut and a terminal need the same endpoint.
+		PipeName = OperatingSystem.IsWindows() ? "orchestra-portal-" + hash :
+			Encoding.UTF8.GetByteCount(socket) <= 100 ? socket : "/tmp/orchestra-portal-" + hash + ".sock";
 	}
 	public static PortalProfile Current() => new(OrchestraConfigLoader.ResolveConfigPath() ?? OrchestraConfigLoader.GetDefaultConfigPath());
 	public void EnsureDirectory()
@@ -61,6 +66,8 @@ internal sealed class PortalProfile
 
 	public static string? LocalOrigin(string address)
 	{
+		// Kestrel may report the original wildcard notation rather than 0.0.0.0/[::].
+		address = address.Replace("://*:", "://localhost:").Replace("://+:", "://localhost:");
 		if (!Uri.TryCreate(address, UriKind.Absolute, out var u) || !u.IsWellFormedOriginalString() || (u.Scheme != "http" && u.Scheme != "https") ||
 			u.UserInfo.Length != 0 || u.AbsolutePath != "/" || u.Query.Length != 0 || u.Fragment.Length != 0 || u.Port == 0) return null;
 		if (u.Host is "0.0.0.0" or "[::]") u = new UriBuilder(u) { Host = "localhost" }.Uri;

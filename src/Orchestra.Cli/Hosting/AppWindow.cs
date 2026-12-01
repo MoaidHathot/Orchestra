@@ -10,11 +10,12 @@ internal static class AppWindow
 		if (PortalProfile.LocalOrigin(url) is null) return false;
 		foreach (var executable in Candidates().Where(File.Exists))
 		{
-			var start = new ProcessStartInfo(executable) { UseShellExecute = false };
-			start.ArgumentList.Add("--app=" + url);
 			try
 			{
 				if (OperatingSystem.IsWindows()) { WindowsDetachedProcess.Start(executable, ["--app=" + url]); return true; }
+				// Use positional arguments, not shell interpolation. The browser may outlive an invoking script's pipes.
+				var start = new ProcessStartInfo("/bin/sh") { UseShellExecute = false };
+				foreach (var arg in new[] { "-c", "exec \"$@\" </dev/null >/dev/null 2>&1", "orchestra-open", executable, "--app=" + url }) start.ArgumentList.Add(arg);
 				using var process = Process.Start(start); if (process is not null) return true;
 			}
 			catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException) { }

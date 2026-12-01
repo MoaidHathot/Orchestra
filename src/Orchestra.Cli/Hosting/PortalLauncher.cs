@@ -31,7 +31,7 @@ internal static class PortalLauncher
 							while (true)
 							{
 								using var stopped = profile.TryLock("owner");
-								if (stopped is not null) return null;
+								if (stopped is not null) return info;
 								await Task.Delay(100, token);
 							}
 						}
@@ -79,7 +79,7 @@ internal static class PortalLauncher
 		if (urls.Length == 0) throw new ArgumentException("Configure a fixed, local Portal URL in orchestra.json.");
 		foreach (var value in urls)
 		{
-			var origin = PortalProfile.LocalOrigin(value.Replace("://*:", "://localhost:").Replace("://+:", "://localhost:")) ??
+			var origin = PortalProfile.LocalOrigin(value) ??
 				throw new ArgumentException("Cold startup needs a fixed loopback or wildcard HTTP(S) binding in 'urls'. Use 'orchestra portal' for other bindings.");
 			if (listeners.Any(endpoint => endpoint.Port == new Uri(origin).Port))
 				throw new InvalidOperationException($"{origin} is already in use, but no matching local Portal identified itself. Check for an older Portal or another service; no host was started.");
