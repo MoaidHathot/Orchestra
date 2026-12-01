@@ -21,6 +21,7 @@ public partial class ServiceManager : IAsyncDisposable
 	private CancellationTokenSource? _shutdownCts;
 	private bool _initialized;
 	private bool _stopped;
+	private FileStream? _serviceOwnership;
 	private CompanionApp[] _companions = [];
 
 	/// <summary>Read-only projection in declaration order, including optional services that could not start.</summary>
@@ -62,27 +63,28 @@ public partial class ServiceManager : IAsyncDisposable
 		if (_initialized)
 			throw new InvalidOperationException("ServiceManager has already been initialized.");
 
+		var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		foreach (var entry in entries)
+			if (!names.Add(entry.Name)) throw new ArgumentException($"Duplicate service name '{entry.Name}'.");
 		var companions = entries.OfType<ProcessService>().Where(p => p.Ui is not null).Select(p => p.Ui!.Describe(p.Name)).ToArray();
+		if (_processTracker is not null && (entries.Length > 0 || File.Exists(_processTracker.PidFilePath)))
+		{
+			_serviceOwnership = _processTracker.TryClaimServices();
+			if (_serviceOwnership is null && entries.Length > 0)
+				throw new ServiceInitializationException("Another host owns the managed services for this configuration directory.");
+		}
 		Volatile.Write(ref _companions, companions);
 		_initialized = true;
 		_shutdownCts = new CancellationTokenSource();
 
 		// Clean up orphaned processes from a previous session before starting anything.
 		// This handles the case where Orchestra crashed without stopping its managed processes.
-		_processTracker?.CleanupOrphans();
+		if (_serviceOwnership is not null) _processTracker!.CleanupOrphans();
 
 		if (entries.Length == 0)
 		{
 			LogNoServicesConfigured();
 			return;
-		}
-
-		// Validate no duplicate names
-		var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-		foreach (var entry in entries)
-		{
-			if (!names.Add(entry.Name))
-				throw new ArgumentException($"Duplicate service name '{entry.Name}'.");
 		}
 
 		// Categorize entries
@@ -490,7 +492,10 @@ public partial class ServiceManager : IAsyncDisposable
 		_processes.Clear();
 
 		// Clean shutdown — remove PID file so next startup doesn't see orphans
-		_processTracker?.Clear();
+		if (_serviceOwnership is not null)
+		{
+			_processTracker!.Clear(); _serviceOwnership.Dispose(); _serviceOwnership = null;
+		}
 
 		LogServiceManagerStopped();
 	}
@@ -527,8 +532,12 @@ public partial class ServiceManager : IAsyncDisposable
 	{
 		// _stopped means shutdown began, not that it finished. Always join it before
 		// disposing the token source, even if another host shutdown path got here first.
-		await StopAsync().ConfigureAwait(false);
-		Interlocked.Exchange(ref _shutdownCts, null)?.Dispose();
+		try { await StopAsync().ConfigureAwait(false); }
+		finally
+		{
+			Interlocked.Exchange(ref _serviceOwnership, null)?.Dispose();
+			Interlocked.Exchange(ref _shutdownCts, null)?.Dispose();
+		}
 	}
 
 	#region Source-Generated Logging

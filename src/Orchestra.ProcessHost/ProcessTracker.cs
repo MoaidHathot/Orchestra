@@ -55,6 +55,36 @@ public sealed partial class ProcessTracker : IDisposable
 	/// </summary>
 	internal string PidFilePath => _pidFilePath;
 
+	internal FileStream? TryClaimServices()
+	{
+		var path = Path.GetFullPath(_pidFilePath) + ".lock";
+		Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+		try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+		catch (IOException) { return null; }
+	}
+
+	/// <summary>Older hosts did not record an owner. An automatic launcher must not guess that their live services are orphans.</summary>
+	public static bool HasAmbiguousLiveOwner(string configPath)
+	{
+		var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(configPath))!, ".orchestra.pids.json");
+		if (!File.Exists(path)) return false;
+		var data = JsonSerializer.Deserialize<PidFileData>(File.ReadAllText(path), JsonOptions);
+		if (data?.Processes is not { Count: > 0 }) return false;
+		if (data.OwnerPid is { } pid && data.OwnerStartUtc.HasValue) return IsLive(pid, data.OwnerStartUtc);
+		return data.Processes.Values.Any(p => IsLive(p.ProcessId, p.StartTimeUtc));
+	}
+	private static bool IsLive(int pid, DateTime? started)
+	{
+		try
+		{
+			using var process = Process.GetProcessById(pid);
+			return !process.HasExited && (!started.HasValue || Math.Abs((process.StartTime.ToUniversalTime() - started.Value).TotalSeconds) <= StartTimeToleranceSeconds);
+		}
+		catch (ArgumentException) { return false; }
+		catch (InvalidOperationException) { return false; }
+		catch (System.ComponentModel.Win32Exception) { return true; } // Inaccessible is not evidence that the owner exited.
+	}
+
 	/// <summary>
 	/// Checks for orphaned processes from a previous Orchestra session and kills them.
 	/// An orphan is a process whose PID and start time match a record in the PID file
@@ -92,7 +122,8 @@ public sealed partial class ProcessTracker : IDisposable
 		{
 			try
 			{
-				var process = Process.GetProcessById(entry.ProcessId);
+				using var process = Process.GetProcessById(entry.ProcessId);
+				if (!entry.StartTimeUtc.HasValue) { LogOrphanStartTimeUnreadable(name, entry.ProcessId); continue; }
 
 				// Verify start time to ensure we're not killing a process that reused this PID
 				if (entry.StartTimeUtc.HasValue)
@@ -158,7 +189,7 @@ public sealed partial class ProcessTracker : IDisposable
 		DateTime? startTimeUtc = null;
 		try
 		{
-			var process = Process.GetProcessById(processId);
+			using var process = Process.GetProcessById(processId);
 			startTimeUtc = process.StartTime.ToUniversalTime();
 		}
 		catch
@@ -215,9 +246,12 @@ public sealed partial class ProcessTracker : IDisposable
 			if (dir is not null && !Directory.Exists(dir))
 				Directory.CreateDirectory(dir);
 
+			using var owner = Process.GetCurrentProcess();
 			var data = new PidFileData
 			{
 				SessionId = _sessionId,
+				OwnerPid = owner.Id,
+				OwnerStartUtc = owner.StartTime.ToUniversalTime(),
 				Processes = new Dictionary<string, TrackedProcessEntry>(_trackedProcesses),
 			};
 
@@ -260,6 +294,8 @@ public sealed partial class ProcessTracker : IDisposable
 	/// </summary>
 	internal class PidFileData
 	{
+		public int? OwnerPid { get; set; }
+		public DateTime? OwnerStartUtc { get; set; }
 		public string? SessionId { get; set; }
 		public Dictionary<string, TrackedProcessEntry>? Processes { get; set; }
 	}

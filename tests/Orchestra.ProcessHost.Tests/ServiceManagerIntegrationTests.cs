@@ -139,6 +139,28 @@ public class ServiceManagerIntegrationTests
 	}
 
 	[Fact]
+	public async Task SecondHostCannotCleanUpOrReplaceAnActiveServiceOwner()
+	{
+		var dir = Directory.CreateTempSubdirectory("orchestra-service-owner-");
+		try
+		{
+			var path = Path.Combine(dir.FullName, ".orchestra.pids.json");
+			using var tracker = new ProcessTracker(path, NullLogger<ProcessTracker>.Instance);
+			using var otherTracker = new ProcessTracker(path, NullLogger<ProcessTracker>.Instance);
+			await using var first = new ServiceManager(NullLogger<ServiceManager>.Instance, tracker);
+			await first.InitializeAsync([CreateLongRunningProcess("companion")]);
+			await using var second = new ServiceManager(NullLogger<ServiceManager>.Instance, otherTracker);
+			Func<Task> start = () => second.InitializeAsync([CreateLongRunningProcess("companion")]);
+			await start.Should().ThrowAsync<ServiceInitializationException>().WithMessage("*owns the managed services*");
+			await using (var empty = new ServiceManager(NullLogger<ServiceManager>.Instance, otherTracker)) await empty.InitializeAsync([]);
+			File.Exists(path).Should().BeTrue();
+			first.Processes["companion"].HasExited.Should().BeFalse();
+			await first.StopAsync(); File.Exists(path).Should().BeFalse();
+		}
+		finally { dir.Delete(true); }
+	}
+
+	[Fact]
 	public async Task FullLifecycle_BeforeStartHook_RunsSuccessfully()
 	{
 		var manager = new ServiceManager(NullLogger<ServiceManager>.Instance);
