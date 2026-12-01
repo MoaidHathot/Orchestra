@@ -296,6 +296,7 @@ public class WebhookTriggerTests : IClassFixture<PortalWebApplicationFactory>, I
 	private static string CreateWebhookOrchestrationJson(string uniqueSuffix, bool enabled = true, string? name = null)
 	{
 		var orchName = name ?? "Test Webhook Orchestration";
+		var model = Environment.GetEnvironmentVariable("ORCHESTRA_COPILOT_TEST_MODEL") ?? "claude-opus-4.8";
 		return $$"""
 		{
 			"name": "{{orchName}}",
@@ -315,7 +316,7 @@ public class WebhookTriggerTests : IClassFixture<PortalWebApplicationFactory>, I
 					"dependsOn": [],
 					"systemPrompt": "You are a test assistant.",
 					"userPrompt": "Simply respond with: OK - {{uniqueSuffix}}",
-					"model": "claude-opus-4.7"
+					"model": {{JsonSerializer.Serialize(model)}}
 				}
 			]
 		}
