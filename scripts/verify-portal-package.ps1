@@ -1,7 +1,9 @@
 param(
   [Parameter(Mandatory)][string]$Version,
   [Parameter(Mandatory)][string]$Source,
-  [string]$EvidenceDirectory = (Join-Path $PSScriptRoot '../artifacts/onboarding/package-verification')
+  [string]$EvidenceDirectory = (Join-Path $PSScriptRoot '../artifacts/onboarding/package-verification'),
+  [string]$ActionViewDll,
+  [string]$PlaywrightModule
 )
 
 $ErrorActionPreference = 'Stop'
@@ -109,7 +111,7 @@ try {
   $tool = Join-Path $tools $(if ($IsWindows) { 'orchestra.exe' } else { 'orchestra' })
   $reported = (Invoke-Checked $tool @('--version') 'version').Trim()
   $payload = Join-Path $tools ".store/orchestra/$Version/orchestra/$Version/tools/net10.0/any"
-  foreach ($file in @('wwwroot/index.html', 'schemas/orchestration.schema.json', 'templates/smoke-test.yaml', 'skills/orchestration-authoring/SKILL.md', 'builtins/create-orchestration.json', 'builtins/configure-orchestra.json')) {
+  foreach ($file in @('wwwroot/index.html', 'wwwroot/manifest.webmanifest', 'wwwroot/sw.js', 'wwwroot/icons/orchestra-192.png', 'wwwroot/icons/orchestra-512.png', 'wwwroot/icons/orchestra.ico', 'wwwroot/icons/orchestra.icns', 'schemas/orchestration.schema.json', 'templates/smoke-test.yaml', 'skills/orchestration-authoring/SKILL.md', 'builtins/create-orchestration.json', 'builtins/configure-orchestra.json')) {
     if (-not (Test-Path -LiteralPath (Join-Path $payload $file))) { throw "Package is missing $file" }
   }
   $hashes = foreach ($component in @('Cli', 'Engine', 'Host', 'Copilot', 'OpenCode', 'Portal', 'Watchers', 'ProcessHost', 'Client')) {
@@ -152,7 +154,11 @@ try {
   if ((Invoke-Portal $portal '/api/workspace').showWelcome) { throw 'The dismissed welcome screen reappeared after restart.' }
   $runs = @(Get-ChildItem -LiteralPath (Join-Path $data 'executions/smoke-test') -Filter 'run.json' -Recurse)
   if ($runs.Count -ne 1 -or (Get-Content -Raw -LiteralPath $runs[0].FullName | ConvertFrom-Json).status -ne 'Succeeded') { throw 'Demo history was not retained.' }
-  $result = @{ packageVersion = $Version; assemblyVersion = $reported; assemblies = $hashes; freshProfile = $true; demo = $true; bundledAssets = $true; durableWorkflow = $true; settingsRestart = $true; assistantRefresh = $true; history = $true }
+  $launcherArgs = @((Join-Path $PSScriptRoot 'verify-companion-window.mjs'), $tool, (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Orchestra/portals'))
+  if ($ActionViewDll -or $PlaywrightModule) { $launcherArgs += $(if ($ActionViewDll) { [IO.Path]::GetFullPath($ActionViewDll) } else { '' }) }
+  if ($PlaywrightModule) { $launcherArgs += [IO.Path]::GetFullPath($PlaywrightModule) }
+  $launcher = (Invoke-Checked 'node' $launcherArgs 'launcher') | ConvertFrom-Json
+  $result = @{ packageVersion = $Version; assemblyVersion = $reported; assemblies = $hashes; freshProfile = $true; demo = $true; bundledAssets = $true; durableWorkflow = $true; settingsRestart = $true; assistantRefresh = $true; history = $true; launcher = $launcher }
   $json = $result | ConvertTo-Json -Depth 8
   [IO.File]::WriteAllText((Join-Path $evidence 'verification.json'), $json.ReplaceLineEndings("`n") + "`n")
   $json

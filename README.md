@@ -171,8 +171,13 @@ dnx Orchestra --yes -- run --run-file ./orchestrations/hello.yaml --param topic=
 orchestra run hello --param topic="vector databases"   # registered, on your server (auto)
 orchestra exec --run-file ./orchestrations/hello.yaml  # self-contained one-shot
 orchestra portal --open                                # long-running host + web UI, opens the browser
+orchestra open                                         # open the app; reuse or start the local Portal
+orchestra open --install-shortcut                      # one-click launcher from your applications menu
 orchestra config show                                  # which orchestra.json is in effect, and why
 ```
+
+Add a `ui` block to a managed service to keep its dashboard in an Orchestra tab. See
+[One window for Orchestra and companion apps](docs/companion-apps.md) for the ActionView example.
 
 The portal (`orchestra portal`) serves the dashboard, REST API, and MCP endpoints; the client
 verbs (`orchestra list`, `get`, `register`, `attach`, `runs`, `triggers`, `profiles`, `tags`,
