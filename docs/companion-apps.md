@@ -24,13 +24,15 @@ reconnects to the Portal that already owns this configuration. Clicking the desk
 |---|---|
 | **Disconnect** (default) | Close only this window. Workflows, the Portal, and its managed services keep running. Open Orchestra again to reconnect. |
 | **Stop Orchestra and close** | Gracefully shut down the connected Portal and its managed services, then close the window. This also works when someone started `orchestra portal` in another terminal under your account. Other clients lose their connection. |
+| **Force stop…** (Windows) | If the original process can be verified, you can end it and its remaining child processes immediately. A second dialog defaults to Cancel. Force skips shutdown hooks; active work may be lost. |
 | **Cancel** | Keep the same window and tab open. |
 
-The dialog shows the current number of running workflows; stopping the host can interrupt them.
-Desktop shutdown uses the local, current-user control channel and identifies the **specific host instance**.
-If the host has exited, restarted, or predates 0.17.0, you can still disconnect, but the window cannot
-stop a different or unidentified host. When upgrading, restart an older background Portal with
-`orchestra open --stop` followed by `orchestra open`, or stop an older foreground Portal with **Ctrl+C** first.
+The dialog identifies the connected Portal by address and process ID, shows whether `open` started it
+in the background or it was started in the foreground, and gives the active workflow count when available.
+Desktop shutdown uses the local, current-user control channel. A 0.17.1 window can also gracefully stop
+a **0.16 background Portal**: it verifies the OS process serving the pipe before sending that version’s
+stop request. A 0.16 **foreground** Portal rejects that request; on Windows, **Force stop…** is available
+for the verified original process. A window whose original host exited cannot stop its replacement.
 On the command line, `open --stop` retains its existing **background-only** behavior.
 
 ## Put ActionView (or another dashboard) in a tab
@@ -81,6 +83,10 @@ their close button and do not show the desktop prompt. A
 browser-installed PWA icon opens the site but cannot cold-start .NET; use the **launcher
 shortcut** for that. The service worker provides an offline recovery page without caching API
 responses, credentials, or workflow data.
+
+On Windows 11 the native title bar and border use the dashboard’s dark palette. Windows still handles
+dragging, resizing, Snap Layouts, shadows, and whether rounded corners are shown. High-contrast mode
+uses system colors. A browser or PWA window uses its browser’s frame instead.
 
 Host discovery is local and per configuration, using a current-user pipe and an OS-released
 ownership lock. A random HTTP listener is not proof of an Orchestra host. Cold startup requires

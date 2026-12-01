@@ -4,6 +4,7 @@ param(
   [string]$EvidenceDirectory = (Join-Path $PSScriptRoot '../artifacts/onboarding/package-verification'),
   [string]$ActionViewDll,
   [string]$PlaywrightModule,
+  [string]$LegacyDesktopTool,
   [switch]$VerifyDesktopWindow
 )
 
@@ -166,10 +167,11 @@ try {
     if (-not $IsWindows) { throw 'The Windows title-bar fixture requires Windows.' }
     $desktopArgs = @('-u', (Join-Path $PSScriptRoot 'verify-desktop-close.py'), $tool)
     if ($ActionViewDll -and $PlaywrightModule) { $desktopArgs += @('--actionview', $ActionViewDll, '--playwright', $PlaywrightModule) }
+    if ($LegacyDesktopTool) { $desktopArgs += @('--legacy-tool', [IO.Path]::GetFullPath($LegacyDesktopTool)) }
     Invoke-Checked 'python' $desktopArgs 'desktop-close' | Out-Null
   }
   $result = @{ packageVersion = $Version; assemblyVersion = $reported; assemblies = $hashes; freshProfile = $true; demo = $true; bundledAssets = $true; durableWorkflow = $true; settingsRestart = $true; assistantRefresh = $true; history = $true; launcher = $launcher }
-  if ($VerifyDesktopWindow) { $result.desktopClose = @{ foreground = $true; background = $true; cancel = $true; disconnect = $true; gracefulStop = $true; actionViewInWebView2 = [bool]($ActionViewDll -and $PlaywrightModule) } }
+  if ($VerifyDesktopWindow) { $result.desktopClose = @{ foreground = $true; background = $true; cancel = $true; disconnect = $true; gracefulStop = $true; confirmedForceStop = $true; legacyUpgrade = [bool]$LegacyDesktopTool; actionViewInWebView2 = [bool]($ActionViewDll -and $PlaywrightModule) } }
   $json = $result | ConvertTo-Json -Depth 8
   [IO.File]::WriteAllText((Join-Path $evidence 'verification.json'), $json.ReplaceLineEndings("`n") + "`n")
   $json

@@ -402,7 +402,7 @@ orchestra list --filter research --tag prod --enabled
 | `orchestra exec [...same flags]` | Shorthand for `run --mode isolated`: always self-contained. |
 | `orchestra attach <orchestration> <run-id> [--no-interactive] [-q] [-V] [--by NAME]` | Re-attach to a still-running run and stream the remaining events. |
 | `orchestra portal [--urls URLS] [--data-path DIR] [--orchestrations-path DIR] [--open]` | Launch the long-running host + Portal web UI (blocks). `--open` launches the default browser once the host is listening. |
-| `orchestra open [--config FILE] [--browser \| --print-url \| --stop \| --install-shortcut]` | Open or focus the local desktop window. Its **×** offers Disconnect, Stop Orchestra and close, or Cancel for both foreground and background Portals. `--browser` opens a normal browser tab; `--stop` remains background-only. See [companion apps](companion-apps.md). |
+| `orchestra open [--config FILE] [--browser \| --print-url \| --stop \| --install-shortcut]` | Open or focus the local desktop window. Its **×** identifies the connected Portal and offers disconnect or shutdown. On Windows it can also force-stop the verified original host after confirmation. `--browser` opens a normal browser tab; `--stop` remains background-only. See [companion apps](companion-apps.md). |
 | `orchestra active` | List currently active executions. |
 | `orchestra cancel <execution-id> [--reason TEXT] [--source LABEL]` | Cancel a running execution. `--source` defaults to `cli`. |
 
