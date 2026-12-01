@@ -59,16 +59,6 @@
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest"
              Pack="false" />
-    <!--
-      The built SPA. A ProjectReference does not flow a Web project's wwwroot into the referencing
-      exe's output, so copy it explicitly; Orchestra.Portal's BuildPortal target has produced it by
-      the time this project builds because the reference orders the builds.
-    -->
-    <Content Include="..\Orchestra.Portal\wwwroot\**\*"
-             Link="wwwroot\%(RecursiveDir)%(Filename)%(Extension)"
-             CopyToOutputDirectory="PreserveNewest"
-             CopyToPublishDirectory="PreserveNewest"
-             Pack="false" />
     <Content Include="..\..\schemas\*.json"
              Link="schemas\%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest"
@@ -103,6 +93,16 @@
              CopyToPublishDirectory="PreserveNewest"
              Pack="false" />
   </ItemGroup>
+
+  <!-- Expand the wildcard AFTER the Portal reference builds. An evaluation-time glob captures
+       only index.html on a clean checkout, silently omitting the new JS, icons and manifest. -->
+  <Target Name="CollectBuiltPortalFiles" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolveProjectReferences" Condition="'$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <_BuiltPortalFile Include="..\Orchestra.Portal\wwwroot\**\*" />
+      <Content Include="@(_BuiltPortalFile)" Link="wwwroot\%(_BuiltPortalFile.RecursiveDir)%(_BuiltPortalFile.Filename)%(_BuiltPortalFile.Extension)"
+               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="false" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <InternalsVisibleTo Include="Orchestra.Cli.Tests" />

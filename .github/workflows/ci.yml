@@ -99,6 +99,15 @@ jobs:
       - name: Build
         run: dotnet build OrchestrationEngine.slnx --no-restore --configuration Release
 
+      - name: Verify first-build Portal assets
+        shell: pwsh
+        run: |
+          foreach ($file in @('assets/index.js', 'manifest.webmanifest', 'sw.js', 'icons/orchestra-192.png')) {
+            $built = (Get-FileHash -LiteralPath "src/Orchestra.Portal/wwwroot/$file").Hash
+            $shipped = (Get-FileHash -LiteralPath "src/Orchestra.Cli/bin/Release/net10.0/wwwroot/$file").Hash
+            if ($built -ne $shipped) { throw "First CLI build did not ship the current Portal asset: $file" }
+          }
+
       - name: Test
         run: >
           dotnet test OrchestrationEngine.Tests.slnx
