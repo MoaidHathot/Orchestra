@@ -10,7 +10,7 @@ gi.require_version('WebKit2', '4.1')
 from gi.repository import Gio, GLib, Gtk, WebKit2
 
 
-def main(url, storage, icon):
+def main(url, storage, icon, launch=None):
     state = {'asking': False}
     window = Gtk.Window(title='Orchestra')
     window.set_default_size(1200, 800)
@@ -81,7 +81,7 @@ def main(url, storage, icon):
     window.connect('delete-event', closing)
     window.connect('destroy', Gtk.main_quit)
     window.show_all()
-    view.load_uri(url)
+    view.load_uri(launch or url)
     threading.Thread(target=read_controller, daemon=True).start()
     print('ready', flush=True)
     Gtk.main()

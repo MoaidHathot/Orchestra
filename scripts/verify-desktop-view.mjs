@@ -16,6 +16,11 @@ page.on('console', m => { if (m.type() === 'error') diagnostics.push(m.text()); 
 try {
   await tab.waitFor({ timeout: 10000 });
   if (mode === 'select') {
+    await page.getByRole('button', { name: /Authentication inbox/ }).click();
+    const inbox = page.getByRole('dialog', { name: 'Authentication inbox' });
+    await inbox.getByText('No pending requests.').waitFor({ timeout: 8000 });
+    assert.equal(await inbox.locator('input[type=password]').count(), 0);
+    await inbox.getByRole('button', { name: 'Close authentication inbox' }).click();
     await Promise.all([page.waitForResponse(r => r.url().startsWith(board + '/hubs/entries/negotiate') && r.ok(), { timeout: 12000 }), tab.click()]);
   }
   await page.frameLocator('iframe[title="ActionView"]').locator('#root > *').first().waitFor({ timeout: 10000 });

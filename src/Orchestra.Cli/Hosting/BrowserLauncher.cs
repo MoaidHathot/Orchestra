@@ -9,6 +9,14 @@ namespace Orchestra.Cli.Hosting;
 /// </summary>
 public static class BrowserLauncher
 {
+	internal static async Task<bool> OpenPortalAsync(Orchestra.Portal.PortalProfile profile, Orchestra.Portal.PortalInstanceInfo instance, CancellationToken token)
+	{
+		if (await profile.LaunchPageAsync(instance, token) is not { } page) return TryOpen(instance.Url!);
+		// Only an internally verified user-private HTML page from the current host goes to the OS opener.
+		try { using var child = Process.Start(new ProcessStartInfo(page) { UseShellExecute = true }); return true; }
+		catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or PlatformNotSupportedException or IOException) { return false; }
+	}
+
 	/// <summary>
 	/// Launches <paramref name="url"/> with the platform's opener. Returns false when no opener
 	/// could be started; the caller should then print the URL instead.

@@ -1,7 +1,5 @@
 using System.Net;
 using System.Net.Http.Json;
-using System.Security.Cryptography;
-using System.Text;
 using System.Threading.Channels;
 using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
@@ -26,18 +24,26 @@ public class AuthenticationInboxUiTests
 	public async Task FourRuns_WaitForOperator_ThenUseOnlyApprovedTools_AndAuditEachRun()
 	{
 		var dir = Directory.CreateTempSubdirectory("orchestra-inbox-browser-").FullName;
-		var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
 		try
 		{
 			File.WriteAllText(Path.Combine(dir, "orchestra.json"), "{}");
 			File.WriteAllText(Path.Combine(dir, "portal-onboarding.json"), "{\"showWelcome\":false}");
-			await using var factory = new Factory(dir, key);
+			await using var factory = new Factory(dir);
 			factory.UseKestrel(0); using var http = factory.CreateClient();
 			var inbox = factory.Services.GetRequiredService<AuthenticationInbox>();
+			// The Testing host skips a production profile lock. Exercise the real OS-user pipe and
+			// private launch document in an isolated profile, as both desktop and --browser do.
+			var profile = new PortalProfile(Path.Combine(dir, "orchestra.json"), Path.Combine(dir, "local"));
+			await using var instance = new PortalInstance();
+			instance.Claim(profile, false, factory.Services.GetRequiredService<IHostApplicationLifetime>(), () => 0, inbox);
+			instance.Ready([http.BaseAddress!.ToString()]);
+			var host = (await profile.ContactAsync(false, default))!;
+			var launch = (await profile.LaunchPageAsync(host, default))!;
 			using var pw = await Playwright.CreateAsync();
 			await using var browser = await pw.Chromium.LaunchAsync(new() { Headless = true });
 			var page = await browser.NewPageAsync();
-			await page.GotoAsync(http.BaseAddress!.ToString());
+			await page.GotoAsync(new Uri(launch).AbsoluteUri, new() { WaitUntil = WaitUntilState.Commit });
+			await page.WaitForURLAsync(http.BaseAddress!.ToString());
 			var welcome = page.GetByRole(AriaRole.Dialog, new() { Name = "Orchestra workspace" });
 			if (await welcome.IsVisibleAsync()) await welcome.GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).First.ClickAsync();
 			var server = (RemoteMcp)OrchestrationParser.ParseMcps("""{"mcps":[{"name":"workiq","type":"remote","endpoint":"https://work.example.test/mcp","allowedTools":["ask"],"auth":{"approvalInbox":true,"type":"entra","clientId":"10000000-0000-0000-0000-000000000001","tenantId":"11111111-2222-3333-4444-555555555555","scopes":["resource/read"]}}]}""")[0];
@@ -53,14 +59,13 @@ public class AuthenticationInboxUiTests
 			using (var crossOrigin = new HttpRequestMessage(HttpMethod.Post, $"/api/auth-inbox/{inbox.Snapshot().Pending[0].Id}/decision"))
 			{
 				crossOrigin.Headers.Add("Origin", "https://unrelated.example.test");
-				crossOrigin.Headers.Add("X-Orchestra-Operator-Key", key);
+				crossOrigin.Headers.Add("X-Orchestra-Inbox-Session", await page.EvaluateAsync<string>("() => sessionStorage.getItem('orchestra.inbox.session')"));
 				crossOrigin.Content = JsonContent.Create(new { group = inbox.Snapshot().Pending[0].Group, decision = "remember" });
 				(await http.SendAsync(crossOrigin)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
 			}
 			await page.GetByRole(AriaRole.Button, new() { Name = "Authentication inbox", Exact = false }).ClickAsync();
 			var dialog = page.GetByRole(AriaRole.Dialog, new() { Name = "Authentication inbox" });
-			await dialog.GetByLabel("Operator key").FillAsync(key);
-			await dialog.GetByRole(AriaRole.Button, new() { Name = "Unlock inbox" }).ClickAsync();
+			(await dialog.Locator("input[type=password]").CountAsync()).Should().Be(0);
 			await dialog.GetByText("Find related review discussions", new() { Exact = true }).First.WaitForAsync();
 			(await dialog.GetByRole(AriaRole.Button, new() { Name = "Allow once" }).CountAsync()).Should().Be(4);
 			await dialog.GetByRole(AriaRole.Button, new() { Name = "Remember for this step", Exact = false }).First.ClickAsync();
@@ -102,7 +107,7 @@ public class AuthenticationInboxUiTests
 		}
 		public Task ConnectAsync(RemoteMcp server, CancellationToken token) { Interlocked.Increment(ref Interactions); Expired = false; return Task.CompletedTask; }
 	}
-	private sealed class Factory(string directory, string key) : WebApplicationFactory<Program>
+	private sealed class Factory(string directory) : WebApplicationFactory<Program>
 	{
 		public readonly FixtureIdentity Identity = new();
 		protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -117,7 +122,7 @@ public class AuthenticationInboxUiTests
 			try
 			{
 				Environment.SetEnvironmentVariable("ORCHESTRA_CONFIG_PATH", Path.Combine(directory, "orchestra.json"));
-				Environment.SetEnvironmentVariable(AuthenticationInbox.VerifierVariable, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))));
+				Environment.SetEnvironmentVariable(AuthenticationInbox.VerifierVariable, null);
 				return base.CreateHost(builder);
 			}
 			finally { Environment.SetEnvironmentVariable("ORCHESTRA_CONFIG_PATH", oldPath); Environment.SetEnvironmentVariable(AuthenticationInbox.VerifierVariable, oldKey); }

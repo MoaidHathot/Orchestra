@@ -10,10 +10,12 @@ internal static class Program
 	[STAThread]
 	private static int Main(string[] args)
 	{
-		if (args is not [var address, var storage, var icon] || !Uri.TryCreate(address, UriKind.Absolute, out var origin) ||
+		if (args.Length is not (3 or 4) || !Uri.TryCreate(args[0], UriKind.Absolute, out var origin) ||
 			!origin.IsLoopback || origin.Scheme is not ("http" or "https")) return 1;
+		Uri? launch = null;
+		if (args.Length == 4 && (!Uri.TryCreate(args[3], UriKind.Absolute, out launch) || !launch.IsFile || launch.IsUnc)) return 1;
 		ApplicationConfiguration.Initialize();
-		using var window = new PortalWindow(origin, storage, icon);
+		using var window = new PortalWindow(origin, args[1], args[2], launch);
 		Application.Run(window);
 		return window.ExitCode;
 	}
@@ -28,7 +30,7 @@ internal sealed class PortalWindow : Form
 	private bool _active;
 	internal int ExitCode { get; private set; }
 
-	internal PortalWindow(Uri origin, string storage, string icon)
+	internal PortalWindow(Uri origin, string storage, string icon, Uri? launch)
 	{
 		_origin = origin;
 		BackColor = _view.DefaultBackgroundColor = WindowFrame.Canvas;
@@ -47,10 +49,11 @@ internal sealed class PortalWindow : Form
 				web.NewWindowRequested += (_, e) => { e.Handled = true; if (e.IsUserInitiated) Browse(e.Uri); };
 				web.NavigationStarting += (_, e) =>
 				{
+					if (launch != null && e.Uri == launch.AbsoluteUri) { launch = null; return; }
 					if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var u) && u.GetLeftPart(UriPartial.Authority) == _origin.GetLeftPart(UriPartial.Authority)) return;
 					e.Cancel = true; if (e.IsUserInitiated) Browse(e.Uri);
 				};
-				web.Navigate(_origin.AbsoluteUri);
+				web.Navigate((launch ?? _origin).AbsoluteUri);
 				_ready = true; Console.WriteLine("ready");
 				if (_closeBeforeReady) Close();
 				await ReadControllerAsync();

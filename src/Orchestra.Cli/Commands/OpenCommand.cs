@@ -44,7 +44,7 @@ public sealed class OpenCommand : AsyncCommand<OpenSettings>
 			var url = instance?.Url ?? throw new InvalidOperationException("The Portal has no browsable loopback address.");
 			if (settings.PrintUrl) { Console.WriteLine(url); return 0; }
 			if (!settings.Browser) { await AppWindow.OpenAsync(profile, instance!, deadline.Token); return 0; }
-			if (BrowserLauncher.TryOpen(url)) return 0;
+			if (await BrowserLauncher.OpenPortalAsync(profile, instance!, deadline.Token)) return 0;
 			Console.Error.WriteLine($"Could not open a window. Orchestra is running at {url}"); return 1;
 		}
 		catch (OperationCanceledException) when (deadline.IsCancellationRequested)

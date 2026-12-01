@@ -63,7 +63,12 @@ public sealed class PortalCommand : AsyncCommand<PortalSettings>
 				var url = Hosting.BrowserLauncher.PickBrowsableAddress(addresses);
 				if (url is null)
 					return;
-				if (Hosting.BrowserLauncher.TryOpen(url))
+				var profile = PortalProfile.Current();
+				using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+				var host = profile.ContactAsync(false, deadline.Token).GetAwaiter().GetResult();
+				if (host?.Url is not null && host.Pid == Environment.ProcessId
+					? Hosting.BrowserLauncher.OpenPortalAsync(profile, host, deadline.Token).GetAwaiter().GetResult()
+					: Hosting.BrowserLauncher.TryOpen(url))
 					Console.Error.WriteLine($"Opened {url} in your browser.");
 				else
 					Console.Error.WriteLine($"Could not open a browser; the portal is at {url}");

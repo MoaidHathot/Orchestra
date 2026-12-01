@@ -13,7 +13,7 @@ internal static class AppWindow
 	internal const string ChildVerb = "__portal-window";
 	private const PipeOptions PipeFlags = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
 	// An older controller cannot show the newer close choices. Do not silently focus its UI after an upgrade.
-	private static string WindowKey(PortalInstanceInfo host) => "close2-" + (host.InstanceId == Guid.Empty ? $"legacy-{host.Pid}" : host.InstanceId.ToString("N"));
+	private static string WindowKey(PortalInstanceInfo host) => "session1-" + (host.InstanceId == Guid.Empty ? $"legacy-{host.Pid}" : host.InstanceId.ToString("N"));
 	private static string FocusPipe(PortalProfile profile, string key)
 	{
 		var hash = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(profile.DirectoryPath + key));
@@ -89,6 +89,7 @@ internal static class AppWindow
 			if (windowLock is null) return 0;
 			using var connection = await DesktopPortalConnection.AttachAsync(profile, host, default);
 			var start = Shell(profile, url);
+			if (await profile.LaunchPageAsync(host, default) is { } launchPage) start.ArgumentList.Add(new Uri(launchPage).AbsoluteUri);
 			using var shell = Process.Start(start) ?? throw new InvalidOperationException("Could not start the native window.");
 			// Bounded diagnostics; drain stderr even on systems whose WebKit emits runtime warnings.
 			var errors = new StringBuilder();

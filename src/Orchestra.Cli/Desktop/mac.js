@@ -58,7 +58,9 @@ function run(argv) {
   input = $.NSFileHandle.fileHandleWithStandardInput;
   $.NSNotificationCenter.defaultCenter.addObserverSelectorNameObject(delegate, 'controllerData:', $.NSFileHandleDataAvailableNotification, input);
   input.waitForDataInBackgroundAndNotify;
-  web.loadRequest($.NSURLRequest.requestWithURL($.NSURL.URLWithString(argv[0])));
+  if (argv[3]) {
+    const file = $.NSURL.URLWithString(argv[3]); web.loadFileURLAllowingReadAccessToURL(file, file);
+  } else web.loadRequest($.NSURLRequest.requestWithURL($.NSURL.URLWithString(argv[0])));
   win.center; win.makeKeyAndOrderFront(null); app.activateIgnoringOtherApps(true);
   send('ready'); app.run;
 }

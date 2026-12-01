@@ -10,6 +10,8 @@ interface Request {
 interface Audit { sequence: number; at: string; request: Request }
 interface Snapshot { pending: Request[]; history: Audit[]; rules: { id: string; expires: string; scope: Request }[] }
 const base = '/api/auth-inbox';
+const sessionKey = 'orchestra.inbox.session';
+function localSession() { try { return window.top === window ? sessionStorage.getItem(sessionKey) : null; } catch { return null; } }
 
 function RequestDetails({ r }: { r: Request }) {
   return <><strong>{r.requester.workflow} → {r.requester.step}</strong> · {r.server} ({r.tools.join(', ')})
@@ -18,16 +20,14 @@ function RequestDetails({ r }: { r: Request }) {
     <div>Run: {r.requester.runId} · Trigger: {r.requester.trigger} · Workflow version: {r.requester.version}</div>
     <div>Endpoint: {r.endpoint} · Account: {r.account ?? 'Not yet selected'}</div>
     <div>Tenant: {r.tenant} · Client: {r.client} · Scopes: {r.scopes.join(', ')}</div>
-    {r.reviewedBy && <div>Reviewed by: {r.reviewedBy}</div>}{r.grantRequestId && <div>Saved rule from request: {r.grantRequestId}</div>}
+    {r.reviewedBy && <div>Reviewed by: {r.reviewedBy.startsWith('local-session:') ? 'Local Orchestra session' : r.reviewedBy}</div>}{r.grantRequestId && <div>Saved rule from request: {r.grantRequestId}</div>}
     {r.code && <div>{r.code}</div>}{r.correlationId && <div>Correlation ID: {r.correlationId}</div>}</>;
 }
 
 export default function AuthenticationInbox() {
   const [open, setOpen] = useState(false);
-  const [enabled, setEnabled] = useState(false);
   const [notice, setNotice] = useState('');
-  const [secret, setSecret] = useState('');
-  const [key, setKey] = useState('');
+  const [session, setSession] = useState(localSession);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [older, setOlder] = useState<Audit[] | null>(null);
   const [error, setError] = useState('');
@@ -36,7 +36,7 @@ export default function AuthenticationInbox() {
   const last = useRef({ instance: '', sequence: 0 });
   const trap = useFocusTrap<HTMLDivElement>(open, close);
   const refresh = useRef(0);
-  function close() { refresh.current++; setOpen(false); setKey(''); setSecret(''); setSnapshot(undefined); setOlder(null); setError(''); setBusy(false); }
+  function close() { refresh.current++; setOpen(false); setSnapshot(undefined); setOlder(null); setError(''); setBusy(false); }
   useEffect(() => {
     const c = new AbortController(); let timer: ReturnType<typeof setTimeout>;
     async function read() {
@@ -44,7 +44,6 @@ export default function AuthenticationInbox() {
         const res = await fetch(`${base}/notice?instance=${last.current.instance}&after=${last.current.sequence}`, { signal: c.signal, cache: 'no-store' });
         if (res.ok) {
           const value = await res.json(); if (c.signal.aborted) return;
-          setEnabled(value.enabled);
           if (last.current.instance !== value.instance) last.current = { instance: value.instance, sequence: 0 };
           for (const n of value.notices) {
             last.current.sequence = n.sequence;
@@ -59,24 +58,24 @@ export default function AuthenticationInbox() {
     void read(); return () => { c.abort(); clearTimeout(timer); };
   }, [desktop]);
   useEffect(() => {
-    if (!open || !key) return;
+    if (!open || !session) return;
     const c = new AbortController(); let timer: ReturnType<typeof setTimeout>;
     async function read() {
       try {
-        const res = await fetch(base, { signal: c.signal, cache: 'no-store', redirect: 'error', headers: { 'X-Orchestra-Operator-Key': key } });
-        if (res.status === 401) { setError('Operator key not accepted.'); setKey(''); setSnapshot(undefined); return; }
+        const res = await fetch(base, { signal: c.signal, cache: 'no-store', redirect: 'error', headers: { 'X-Orchestra-Inbox-Session': session! } });
+        if (res.status === 401 && !c.signal.aborted) { try { sessionStorage.removeItem(sessionKey); } catch { /* optional storage */ } setSession(null); setSnapshot(undefined); setOlder(null); return; }
         if (!res.ok) throw new Error(`Inbox unavailable (${res.status})`);
         const data = await res.json(); if (!c.signal.aborted) setSnapshot(data);
       } catch (e) { if (!c.signal.aborted) setError(String(e)); }
       finally { if (!c.signal.aborted) timer = setTimeout(read, 1000); }
     }
     void read(); return () => { c.abort(); clearTimeout(timer); };
-  }, [open, key]);
+  }, [open, session]);
   async function send(path: string, method: string, body?: unknown) {
     const revision = refresh.current; setBusy(true); setError('');
     try {
       // Operator actions must never enter the general-purpose client's offline/retry queue.
-      const res = await fetch(base + path, { method, cache: 'no-store', redirect: 'error', headers: { 'X-Orchestra-Operator-Key': key, 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+      const res = await fetch(base + path, { method, cache: 'no-store', redirect: 'error', headers: { 'X-Orchestra-Inbox-Session': session!, 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
       if (!res.ok) throw new Error(res.status === 409 ? 'This request changed or is no longer waiting.' : `Request failed (${res.status})`);
     } catch (e) { if (revision === refresh.current) setError(String(e)); }
     finally { if (revision === refresh.current) setBusy(false); }
@@ -85,7 +84,7 @@ export default function AuthenticationInbox() {
     const current = history[history.length - 1]; if (!current) return;
     const revision = refresh.current; setBusy(true);
     try {
-      const res = await fetch(`${base}?before=${current.sequence}`, { cache: 'no-store', redirect: 'error', headers: { 'X-Orchestra-Operator-Key': key } });
+      const res = await fetch(`${base}?before=${current.sequence}`, { cache: 'no-store', redirect: 'error', headers: { 'X-Orchestra-Inbox-Session': session! } });
       if (!res.ok) throw new Error(`History unavailable (${res.status})`);
       const data: Snapshot = await res.json(); if (revision === refresh.current) { if (data.history.length) setOlder(data.history); else setError('End of history.'); }
     } catch (e) { if (revision === refresh.current) setError(String(e)); }
@@ -98,8 +97,8 @@ export default function AuthenticationInbox() {
       <header className="modal-header"><h2>Authentication inbox</h2><button className="modal-close" onClick={close} aria-label="Close authentication inbox">×</button></header>
       <div className="modal-body" style={{ overflowWrap: 'anywhere' }}>
         {notice && <p role="status">Latest notification: {notice}</p>}
-        {!enabled ? <p>Operator access is not enabled on this loopback host. See the managed MCP authentication inbox setup guide.</p> : !snapshot ?
-          <form onSubmit={e => { e.preventDefault(); setKey(secret); setSecret(''); setError(''); }}><label>Operator key <input type="password" autoComplete="off" value={secret} onChange={e => setSecret(e.target.value)} /></label> <button className="btn" disabled={!secret}>Unlock inbox</button></form> : <>
+        {!session ? <p>Open Orchestra from its desktop shortcut to review requests. For a browser tab, use <code>orchestra open --browser</code>.</p> : !snapshot ?
+          <p role="status">Loading requests…</p> : <>
           {typeof Notification !== 'undefined' && <button className="btn" disabled={desktop} onClick={async () => { if (await Notification.requestPermission() === 'granted') setDesktop(true); else setError('Desktop notifications were not enabled.'); }}>Enable desktop notifications</button>}
           <h3>Needs your attention</h3>{!snapshot.pending.length && <p>No pending requests.</p>}
           {snapshot.pending.map(r => { const sign = r.state === 'AwaitingSignIn' || r.state === 'SigningIn'; const showSign = sign && r.group && !signIns.has(r.group); if (r.group && sign) signIns.add(r.group);

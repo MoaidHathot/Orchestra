@@ -13,15 +13,9 @@ authentication for a waiting request. An Orchestra approval is not Entra consent
 
 ## Pilot one step
 
-1. Generate a random operator key in a private PowerShell session. Save the **original key**
-   in your password manager. Give the host only its SHA-256 verifier. Do not put the original
-   key in workflows, the server environment, or URLs.
-
-   ```powershell
-   $key = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-   $env:ORCHESTRA_AUTH_INBOX_OPERATOR_SHA256 = [Convert]::ToHexString(
-       [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($key)))
-   ```
+1. Open **Orchestra** from your desktop shortcut (`orchestra open`). For your default browser,
+   use `orchestra open --browser` or `orchestra portal --open`. Go to **Dashboard → Authentication
+   inbox**. Your local user session opens the inbox directly; there is no password to set or paste.
 
 2. In the effective `orchestra.mcp.json`, set `auth.approvalInbox` to `true` on the **hosted**
    connection. Set an exact, case-sensitive `allowedTools` list, for example `["ask", "retrieve"]`.
@@ -42,7 +36,7 @@ authentication for a waiting request. An Orchestra approval is not Entra consent
 
 3. Optionally set `ORCHESTRA_AUTH_INBOX_WEBHOOK` to an operator-controlled HTTPS receiver on
    an independent notification channel. Start the updated Portal on loopback. Open **Authentication
-   inbox**, unlock with the original key, then start the pilot. Desktop notifications are opt-in
+   inbox**, then start the pilot. Desktop notifications are opt-in
    and need an open Portal tab. The webhook and structured host log work without a tab.
 
 ## Decisions and failures
@@ -78,11 +72,17 @@ on restart. One running inbox owns a data directory at a time. Back up or archiv
 the host stopped; no automatic deletion is performed. Restrict its directory to the operator/service
 account: workflow names, purpose, account labels, and connection metadata are operational data.
 
-The operator key is kept only in the open dialog's memory. Mutations require the matching key,
-a loopback peer and loopback hostname, and reject foreign browser origins. A key holder is audited
-as an operator key, not as a verified Microsoft username. Use this on a trusted local machine;
-do not expose the control endpoint through a reverse proxy. Processes with the same OS user's
-unrestricted filesystem authority are not isolated from each other by this feature.
+The launcher requests a one-use handoff over the current-user control pipe for the exact running
+Portal. A private local page posts it to that loopback origin. The handoff expires in two minutes;
+no credential goes in a URL or command line. The resulting session stays in the tab's origin-scoped
+session storage. Closing the tab discards it; restarting the host invalidates it. A bare dashboard
+URL can display the dashboard but cannot approve requests: open a launcher-connected window to
+review them. Browser origins, loopback peers and hostnames are checked. The audit identifies the
+local session, not a verified Microsoft username. Use this on a trusted local machine; processes
+with the same OS user's unrestricted filesystem authority are not isolated from each other.
+
+Existing headless API integrations that explicitly configure `ORCHESTRA_AUTH_INBOX_OPERATOR_SHA256`
+may still use their verifier-backed header. The desktop and launcher-opened browser do not use it.
 
 Protected data-plane routes require short-lived, per-step capabilities. An aggregate MCP route
 cannot grant access to an enrolled backend. A rule for the hosted connection does not authorize

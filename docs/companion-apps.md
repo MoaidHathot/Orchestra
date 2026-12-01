@@ -35,6 +35,10 @@ stop request. A 0.16 **foreground** Portal rejects that request; on Windows, **F
 for the verified original process. A window whose original host exited cannot stop its replacement.
 On the command line, `open --stop` retains its existing **background-only** behavior.
 
+Open **Authentication inbox** directly in this window. The desktop launcher (and `open --browser`)
+connects your local user session automatically. Microsoft sign-in and workflow approvals still
+happen only when you choose them in the inbox.
+
 ## Put ActionView (or another dashboard) in a tab
 
 Add **only the `ui` block** to your existing ActionView process in `orchestra.services.json`,
