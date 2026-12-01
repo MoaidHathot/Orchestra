@@ -108,7 +108,7 @@ internal static class PortalApp
 		if (background || !app.Environment.IsEnvironment("Testing"))
 		{
 			var executions = app.Services.GetRequiredService<System.Collections.Concurrent.ConcurrentDictionary<string, CancellationTokenSource>>();
-			instance.Claim(PortalProfile.Current(), background, app.Lifetime, () => executions.Count);
+			instance.Claim(PortalProfile.Current(), background, app.Lifetime, () => executions.Count, app.Services.GetRequiredService<Orchestra.Host.Mcp.AuthenticationInbox>());
 		}
 
 		await app.Services.InitializeOrchestraHostAsync();
@@ -334,7 +334,14 @@ internal static class PortalApp
 				if (!System.IO.File.Exists(path))
 					return Results.NotFound(new { error = $"File not found: {path}" });
 
+				// This is the JSON profile-import preview, not a general filesystem reader.
+				// In particular, never serve the launcher's private HTML handoffs or browser storage.
+				if (!Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase))
+					return Results.BadRequest(new { error = "Only JSON documents can be previewed." });
 				var content = System.IO.File.ReadAllText(path);
+				using var document = System.Text.Json.JsonDocument.Parse(content, new() { AllowTrailingCommas = true, CommentHandling = System.Text.Json.JsonCommentHandling.Skip });
+				if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object || !document.RootElement.EnumerateObject().Any(p => p.Name.Equals("name", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(p.Value.GetString())))
+					return Results.BadRequest(new { error = "Expected a named profile or orchestration document." });
 				return Results.Content(content, "application/json");
 			}
 			catch (Exception ex)

@@ -6,6 +6,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Orchestra.Host.Tests" />
+    <InternalsVisibleTo Include="Orchestra.Portal" />
+    <InternalsVisibleTo Include="Orchestra.Portal.E2E" />
   </ItemGroup>
 
   <ItemGroup>

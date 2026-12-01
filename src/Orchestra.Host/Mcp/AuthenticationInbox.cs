@@ -25,6 +25,8 @@ public sealed partial class AuthenticationInbox : IDisposable
 	private readonly IInboxIdentity _identity;
 	private readonly ILogger<AuthenticationInbox> _logger;
 	private readonly byte[]? _verifier;
+	internal LocalInboxSessions Sessions { get; } = new(TimeProvider.System);
+	internal bool HasLocalLauncher { get; set; }
 	private readonly string _root;
 	private AuthenticationJournal? _journal;
 	private AuthenticationJournal Journal { get { lock (_lock) return _journal ??= new(_root); } }
@@ -49,7 +51,7 @@ public sealed partial class AuthenticationInbox : IDisposable
 		_verifier = verifier is { Length: 64 } && verifier.All(char.IsAsciiHexDigit) ? Convert.FromHexString(verifier) : null;
 		_root = root;
 	}
-	internal bool Enabled => _verifier is not null;
+	internal bool Enabled => HasLocalLauncher || _verifier is not null;
 	internal bool Verify(string key) => _verifier is not null && key.Length is >= 32 and <= 256 &&
 		CryptographicOperations.FixedTimeEquals(_verifier, SHA256.HashData(Encoding.UTF8.GetBytes(key)));
 	internal event Action<InboxAlert>? Notification;
@@ -64,8 +66,8 @@ public sealed partial class AuthenticationInbox : IDisposable
 	{
 		lock (_lock) return new(_pending.Values.Select(w => w.Request).ToList(), Journal.History(before, 50), Journal.Rules());
 	}
-	private string Operator => "operator-key:" + Convert.ToHexStringLower(_verifier!)[..12];
-	public bool Revoke(string id) { lock (_lock) return Enabled && Journal.Revoke(id, Operator); }
+	internal string? LegacyReviewer(string key) => Verify(key) ? "operator-key:" + Convert.ToHexStringLower(_verifier!)[..12] : null;
+	public bool Revoke(string id, string reviewer = "local-operator") { lock (_lock) return Enabled && Journal.Revoke(id, reviewer); }
 
 	private sealed class ActionGroup(string key, RemoteMcp server, bool signIn)
 	{
@@ -82,7 +84,7 @@ public sealed partial class AuthenticationInbox : IDisposable
 		public readonly CancellationToken Token = token;
 		public readonly TaskCompletionSource<Answer> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 	}
-	private sealed record Answer(string Decision, string? GrantId = null);
+	private sealed record Answer(string Decision, string? GrantId = null, string? Reviewer = null);
 	private static string Fingerprint(params object?[] fields) => Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(fields)));
 
 	internal async Task<InboxAccess> AuthorizeAsync(McpStepRequester requester, RemoteMcp server, Func<CancellationToken, Task<string[]>> discover,
@@ -100,7 +102,7 @@ public sealed partial class AuthenticationInbox : IDisposable
 		deadline.CancelAfter(_waitLimit);
 		try
 		{
-			if (!Enabled) throw new AuthFailure("OperatorNotConfigured", instruction: $"Configure {VerifierVariable} to review managed MCP access.");
+			if (!Enabled) throw new AuthFailure("OperatorNotConfigured", instruction: "Use a local Orchestra Portal to review managed MCP access.");
 			if (!validPurpose)
 				throw new AuthFailure("InvalidPurpose");
 			// Reading account metadata is local. For a new rule, do not request even a silent access token before approval.
@@ -117,7 +119,7 @@ public sealed partial class AuthenticationInbox : IDisposable
 			entry = entry with { Account = account.Display };
 			var decision = await WaitAsync(entry, server, scope, false, deadline.Token);
 			entry = entry with { State = "Discovering", Decision = decision.Decision, GrantRequestId = decision.GrantId,
-				ReviewedBy = decision.Decision == "SavedRule" ? null : Operator };
+				ReviewedBy = decision.Reviewer };
 			Journal.Append(entry);
 			InboxAccount checkedAccount;
 			try { checkedAccount = await _identity.CheckSilentAsync(server, deadline.Token); }
@@ -247,7 +249,7 @@ public sealed partial class AuthenticationInbox : IDisposable
 	}
 
 	/// <summary>Both identifiers are required: a stale sign-in or approval button must never answer a subsequent challenge.</summary>
-	public async Task<bool> DecideAsync(string id, string groupId, string decision, CancellationToken token)
+	public async Task<bool> DecideAsync(string id, string groupId, string decision, CancellationToken token, string reviewer = "local-operator")
 	{
 		using var operation = BeginOperation();
 		ActionGroup group; CancellationTokenSource interaction;
@@ -258,15 +260,15 @@ public sealed partial class AuthenticationInbox : IDisposable
 			if (group.Interaction is not null) return false;
 			if (decision == "deny")
 			{
-				Journal.Append(w.Request with { State = "Denied", Decision = "OperatorDenied", ReviewedBy = Operator });
+				Journal.Append(w.Request with { State = "Denied", Decision = "OperatorDenied", ReviewedBy = reviewer });
 				w.Completion.TrySetException(new AuthFailure("Denied")); return true;
 			}
 			if (!group.SignIn)
 			{
 				if (decision is not ("allow-once" or "remember") || (decision == "remember" && w.Request.Requester.DefinitionHash is null)) return false;
 				var outcome = decision == "remember" ? "OperatorRemembered" : "OperatorAllowedOnce";
-				Journal.Append(w.Request with { State = "Discovering", Decision = outcome, ReviewedBy = Operator }, decision == "remember" ? group.Key : null);
-				w.Completion.TrySetResult(new(outcome, decision == "remember" ? id : null));
+				Journal.Append(w.Request with { State = "Discovering", Decision = outcome, ReviewedBy = reviewer }, decision == "remember" ? group.Key : null);
+				w.Completion.TrySetResult(new(outcome, decision == "remember" ? id : null, reviewer));
 				if (decision == "remember") foreach (var other in _pending.Values.Where(o => o.Group == group && !o.Token.IsCancellationRequested)) other.Completion.TrySetResult(new("SavedRule", id));
 				return true;
 			}
@@ -274,7 +276,7 @@ public sealed partial class AuthenticationInbox : IDisposable
 			interaction = CancellationTokenSource.CreateLinkedTokenSource(token, _stop.Token);
 			interaction.CancelAfter(TimeSpan.FromMinutes(3)); group.Interaction = interaction;
 			foreach (var waiter in _pending.Values.Where(o => o.Group == group && !o.Token.IsCancellationRequested && !o.Completion.Task.IsCompleted))
-				Journal.Append(waiter.Request = waiter.Request with { State = "SigningIn", Decision = "OperatorStartedSignIn", ReviewedBy = Operator });
+				Journal.Append(waiter.Request = waiter.Request with { State = "SigningIn", Decision = "OperatorStartedSignIn", ReviewedBy = reviewer });
 		}
 		AuthFailure? error = null;
 		try { await _identity.ConnectAsync(group.Server, interaction.Token); }

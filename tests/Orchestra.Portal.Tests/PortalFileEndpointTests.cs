@@ -421,6 +421,18 @@ public class PortalFileEndpointTests : IClassFixture<PortalWebApplicationFactory
 	}
 
 	[Fact]
+	public async Task FileRead_OnlyPreviewsNamedJsonDocuments()
+	{
+		foreach (var (name, body) in new[] { ("private.html", "<title>Private fixture</title>"), ("other.json", "{\"unrelated\":true}") })
+		{
+			var path = Path.Combine(_tempDir, name); File.WriteAllText(path, body);
+			var result = await _client.GetAsync($"/api/file/read?path={Uri.EscapeDataString(path)}");
+			result.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+			(await result.Content.ReadAsStringAsync()).Should().NotContain(body);
+		}
+	}
+
+	[Fact]
 	public async Task FileRead_PreservesExactFileContent()
 	{
 		// Arrange - Write a file with specific formatting

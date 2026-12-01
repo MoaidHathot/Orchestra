@@ -9,21 +9,43 @@ namespace Orchestra.Host.Api;
 public static class AuthenticationInboxApi
 {
 	public sealed record Response(string Group, string Decision);
+	private static readonly object Reviewer = new();
+	private static string Origin(HttpContext http) => $"{http.Request.Scheme}://{http.Request.Host}";
+	private static bool Local(HttpContext http)
+	{
+		var peer = http.Connection.RemoteIpAddress; if (peer?.IsIPv4MappedToIPv6 == true) peer = peer.MapToIPv4();
+		var host = http.Request.Host.Host.Trim('[', ']');
+		return peer != null && IPAddress.IsLoopback(peer) && (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip));
+	}
 
 	public static void MapAuthenticationInbox(this IEndpointRouteBuilder endpoints)
 	{
+		// Top-level form POST from the user's private launch document. No secret in a URL,
+		// redirect or cookie (localhost cookies would also be sent to companion ports).
+		endpoints.MapPost("/_orchestra/window-session", async (HttpContext http, AuthenticationInbox inbox) =>
+		{
+			var headers = http.Response.Headers;
+			headers.CacheControl = "no-store"; headers["Referrer-Policy"] = "no-referrer"; headers.XFrameOptions = "DENY";
+			headers["Cross-Origin-Opener-Policy"] = "same-origin"; headers["X-Content-Type-Options"] = "nosniff";
+			var origin = Origin(http); var from = http.Request.Headers.Origin;
+			var dest = http.Request.Headers["Sec-Fetch-Dest"];
+			if (!inbox.HasLocalLauncher || !Local(http) || (from.Count > 0 && from != "null" && from != origin) || (dest.Count > 0 && dest != "document")) return Results.StatusCode(StatusCodes.Status403Forbidden);
+			if (http.Request.ContentLength is not (>= 1 and <= 256) || http.Request.ContentType?.Split(';')[0] != "application/x-www-form-urlencoded") return Results.BadRequest();
+			var form = await http.Request.ReadFormAsync(http.RequestAborted);
+			if (form["ticket"].Count != 1 || inbox.Sessions.Redeem(form["ticket"][0], origin) is not { } session)
+				return Results.Content("This Orchestra launch has expired. Reopen Orchestra from its launcher.", "text/plain", statusCode: 401);
+			// session is exactly 64 generated hex characters. Script and storage are scoped to this origin and tab.
+			var nonce = Guid.NewGuid().ToString("N");
+			headers.ContentSecurityPolicy = $"default-src 'none'; script-src 'nonce-{nonce}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+			return Results.Content($"<!doctype html><meta charset=utf-8><title>Orchestra</title><script nonce=\"{nonce}\">try{{sessionStorage.setItem('orchestra.inbox.session','{session}')}}finally{{location.replace('/')}}</script><a href='/'>Open Orchestra</a>", "text/html; charset=utf-8");
+		});
 		var group = endpoints.MapGroup("/api/auth-inbox");
 		group.AddEndpointFilter(async (invocation, next) =>
 		{
 			var http = invocation.HttpContext;
 			http.Response.Headers.CacheControl = "no-store";
-			var address = http.Connection.RemoteIpAddress;
-			if (address?.IsIPv4MappedToIPv6 == true) address = address.MapToIPv4();
-			var host = http.Request.Host.Host.Trim('[', ']');
 			var origin = http.Request.Headers.Origin;
-			if (address is null || !IPAddress.IsLoopback(address) ||
-				!(host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip)) ||
-				(origin.Count > 0 && !string.Equals(origin.ToString(), $"{http.Request.Scheme}://{http.Request.Host}", StringComparison.OrdinalIgnoreCase)))
+			if (!Local(http) || (origin.Count > 0 && !string.Equals(origin.ToString(), Origin(http), StringComparison.OrdinalIgnoreCase)))
 				return Results.StatusCode(StatusCodes.Status403Forbidden);
 			return await next(invocation);
 		});
@@ -32,13 +54,15 @@ public static class AuthenticationInboxApi
 		var control = group.MapGroup("");
 		control.AddEndpointFilter(async (invocation, next) =>
 		{
-			var inbox = (AuthenticationInbox)invocation.HttpContext.RequestServices.GetService(typeof(AuthenticationInbox))!;
-			return inbox.Verify(invocation.HttpContext.Request.Headers["X-Orchestra-Operator-Key"].ToString())
-				? await next(invocation) : Results.Unauthorized();
+			var http = invocation.HttpContext;
+			var inbox = (AuthenticationInbox)http.RequestServices.GetService(typeof(AuthenticationInbox))!;
+			var reviewer = inbox.Sessions.Reviewer(http.Request.Headers["X-Orchestra-Inbox-Session"], Origin(http)) ?? inbox.LegacyReviewer(http.Request.Headers["X-Orchestra-Operator-Key"].ToString());
+			if (reviewer is null) return Results.Unauthorized();
+			http.Items[Reviewer] = reviewer; return await next(invocation);
 		});
 		control.MapGet("", (AuthenticationInbox inbox, long? before) => Results.Ok(inbox.Snapshot(before ?? long.MaxValue)));
-		control.MapPost("/{id}/decision", async (string id, Response response, AuthenticationInbox inbox, CancellationToken token) =>
-			await inbox.DecideAsync(id, response.Group, response.Decision, token) ? Results.NoContent() : Results.Conflict());
-		control.MapDelete("/rules/{id}", (string id, AuthenticationInbox inbox) => inbox.Revoke(id) ? Results.NoContent() : Results.NotFound());
+		control.MapPost("/{id}/decision", async (string id, Response response, AuthenticationInbox inbox, HttpContext http, CancellationToken token) =>
+			await inbox.DecideAsync(id, response.Group, response.Decision, token, (string)http.Items[Reviewer]!) ? Results.NoContent() : Results.Conflict());
+		control.MapDelete("/rules/{id}", (string id, AuthenticationInbox inbox, HttpContext http) => inbox.Revoke(id, (string)http.Items[Reviewer]!) ? Results.NoContent() : Results.NotFound());
 	}
 }

@@ -47,6 +47,15 @@ internal sealed class PortalProfile
 	public Task<PortalInstanceInfo?> ContactAsync(bool stop, CancellationToken token) =>
 		ExchangeAsync([stop ? (byte)2 : (byte)1], token);
 
+	internal async Task<string?> LaunchPageAsync(PortalInstanceInfo host, CancellationToken token)
+	{
+		if (!host.SupportsWindowSessions) return null; // older host: its ordinary dashboard still opens
+		var reply = await ExchangeAsync([4, .. host.InstanceId.ToByteArray()], token);
+		if (reply?.InstanceId != host.InstanceId || reply.Url != host.Url || reply.LaunchPage is not { } page || !InboxLaunchPages.IsLaunchPage(this, page))
+			throw new InvalidOperationException("The local Portal could not start a window session. Reopen Orchestra.");
+		return page;
+	}
+
 	// 0.16 understands only status and background stop, with no instance GUID on the wire.
 	// Check the OS peer of THIS connected pipe before writing even one stop byte.
 	internal Task<PortalInstanceInfo?> ContactPeerAsync(bool stop, int pid, Func<bool> stillOriginal, CancellationToken token) =>
@@ -105,7 +114,7 @@ internal sealed class PortalProfile
 	}
 }
 
-internal sealed record PortalInstanceInfo(int Pid, string State, string? Url, bool Background, Guid InstanceId = default, int? RunningExecutions = null);
+internal sealed record PortalInstanceInfo(int Pid, string State, string? Url, bool Background, Guid InstanceId = default, int? RunningExecutions = null, bool SupportsWindowSessions = false, string? LaunchPage = null);
 
 /// <summary>The OS releases both the ownership lock and pipe on exit, including a crash. No saved PID is trusted.</summary>
 internal sealed class PortalInstance : IAsyncDisposable
@@ -113,11 +122,14 @@ internal sealed class PortalInstance : IAsyncDisposable
 	private readonly CancellationTokenSource _end = new();
 	private FileStream? _owner;
 	private Task? _server;
+	private InboxLaunchPages? _windows;
 	private volatile PortalInstanceInfo _info = new(Environment.ProcessId, "starting", null, false, Guid.NewGuid());
-	public void Claim(PortalProfile profile, bool background, IHostApplicationLifetime lifetime, Func<int> runningExecutions)
+	public void Claim(PortalProfile profile, bool background, IHostApplicationLifetime lifetime, Func<int> runningExecutions, Orchestra.Host.Mcp.AuthenticationInbox inbox)
 	{
 		_owner = profile.TryLock("owner") ?? throw new InvalidOperationException("A Portal for this configuration is already running or starting. Use 'orchestra open' to reconnect.");
-		_info = _info with { Background = background };
+		_windows = new(profile, inbox);
+		inbox.HasLocalLauncher = true;
+		_info = _info with { Background = background, SupportsWindowSessions = true };
 		_server = ServeAsync(NewPipe(profile.PipeName), profile.PipeName, lifetime, runningExecutions);
 	}
 	public void Ready(IEnumerable<string> addresses)
@@ -138,17 +150,20 @@ internal sealed class PortalInstance : IAsyncDisposable
 				await pipe.WaitForConnectionAsync(_end.Token);
 				using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_end.Token); timeout.CancelAfter(TimeSpan.FromSeconds(2));
 				var cmd = new byte[1]; await pipe.ReadExactlyAsync(cmd, timeout.Token);
-				if (cmd[0] is not (1 or 2 or 3)) continue;
+				if (cmd[0] is not (1 or 2 or 3 or 4)) continue;
 				var stop = cmd[0] == 2 && _info.Background;
-				if (cmd[0] == 3)
+				string? page = null;
+				if (cmd[0] is 3 or 4)
 				{
 					var id = new byte[16]; await pipe.ReadExactlyAsync(id, timeout.Token);
-					stop = new Guid(id) == _info.InstanceId;
+					var matches = new Guid(id) == _info.InstanceId;
+					stop = cmd[0] == 3 && matches;
+					if (cmd[0] == 4 && matches && _info is { State: "ready", Url: { } url }) page = _windows!.Create(url);
 				}
 				if (stop) _info = _info with { State = "stopping" };
 				try
 				{
-					var payload = JsonSerializer.SerializeToUtf8Bytes(_info with { RunningExecutions = runningExecutions() }); var header = new byte[4];
+					var payload = JsonSerializer.SerializeToUtf8Bytes(_info with { RunningExecutions = runningExecutions(), LaunchPage = page }); var header = new byte[4];
 					BinaryPrimitives.WriteInt32LittleEndian(header, payload.Length);
 					await pipe.WriteAsync(header, timeout.Token); await pipe.WriteAsync(payload, timeout.Token); await pipe.FlushAsync(timeout.Token);
 				}
@@ -156,12 +171,13 @@ internal sealed class PortalInstance : IAsyncDisposable
 			}
 			catch (OperationCanceledException) { /* shutdown or abandoned client */ }
 			catch (IOException) { /* a launcher can disappear without affecting workflows */ }
+			catch (UnauthorizedAccessException) { /* private handoff unavailable; never bypass access checks */ }
 		}
 	}
 	public async ValueTask DisposeAsync()
 	{
 		await _end.CancelAsync();
 		try { if (_server is not null) await _server; }
-		finally { _owner?.Dispose(); _end.Dispose(); }
+		finally { _windows?.Dispose(); _owner?.Dispose(); _end.Dispose(); }
 	}
 }
