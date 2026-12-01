@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.Playwright;
@@ -17,7 +18,7 @@ public class WebhookTriggerUiTests : PlaywrightTestBase
 	}
 
 	[Fact]
-	public async Task PortalLoads_ShowsOrchestrationsTab()
+	public async Task PortalLoads_ShowsOrchestrationsAndTheRunningHostVersion()
 	{
 		// Act
 		await NavigateToPortalAsync();
@@ -25,6 +26,12 @@ public class WebhookTriggerUiTests : PlaywrightTestBase
 		// Assert - Portal should load and show orchestrations area
 		var pageContent = await Page.ContentAsync();
 		pageContent.Should().Contain("Orchestrations");
+		using var http = new HttpClient();
+		var status = await http.GetFromJsonAsync<JsonElement>($"{Server.BaseUrl}/api/status");
+		var version = status.GetProperty("version").GetString();
+		version.Should().NotBeNullOrWhiteSpace();
+		await Page.GetByRole(AriaRole.Navigation, new() { Name = "Orchestrations sidebar" })
+			.GetByText($"v{version}", new() { Exact = true }).WaitForAsync();
 	}
 
 	[Fact]

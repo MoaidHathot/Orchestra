@@ -2011,6 +2011,9 @@ function App(): React.JSX.Element {
           <div className="app-title">
             <Icons.Workflow />
             Orchestra Portal
+            {serverStatus.version && (
+              <small className="app-version" title={`Orchestra host version ${serverStatus.version}`}>v{serverStatus.version}</small>
+            )}
           </div>
           <div className="search-row" role="search">
             <div className="search-box">

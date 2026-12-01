@@ -185,6 +185,7 @@ export function useDashboardData({ historyUrl, pendingInputs }: UseDashboardData
     try {
       const status = await api.get<ServerStatus>('/api/status');
       setServerStatus({
+        version: typeof status.version === 'string' ? status.version.trim() : undefined,
         outlook: status.outlook || null,
         orchestrationCount: status.orchestrationCount || 0,
         activeTriggers: status.activeTriggers || 0,

@@ -471,6 +471,7 @@ export interface PendingExecution {
 
 // Server status from /api/status
 export interface ServerStatus {
+  version?: string;
   outlook: OutlookStatus | null;
   orchestrationCount: number;
   activeTriggers: number;

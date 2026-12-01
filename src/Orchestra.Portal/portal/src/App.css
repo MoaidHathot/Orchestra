@@ -101,6 +101,14 @@
       align-items: center;
       gap: 8px;
     }
+    .app-version {
+      font-size: 0.7em;
+      font-weight: normal;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
     .search-row {
       display: flex;
       align-items: center;
