@@ -105,7 +105,11 @@ internal static class PortalApp
 		await using var instance = new PortalInstance();
 		await using var app = builder.Build();
 		// Claim before InitializeOrchestraHostAsync can clean up or launch any sidecar processes.
-		if (background || !app.Environment.IsEnvironment("Testing")) instance.Claim(PortalProfile.Current(), background, app.Lifetime);
+		if (background || !app.Environment.IsEnvironment("Testing"))
+		{
+			var executions = app.Services.GetRequiredService<System.Collections.Concurrent.ConcurrentDictionary<string, CancellationTokenSource>>();
+			instance.Claim(PortalProfile.Current(), background, app.Lifetime, () => executions.Count);
+		}
 
 		await app.Services.InitializeOrchestraHostAsync();
 		_ = app.Services.GetRequiredService<WorkspaceSettingsStore>(); // Capture config provenance in the host's startup context.

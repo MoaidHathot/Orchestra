@@ -44,7 +44,30 @@ internal sealed class PortalProfile
 		catch (IOException) { return null; }
 	}
 
-	public async Task<PortalInstanceInfo?> ContactAsync(bool stop, CancellationToken token)
+	public Task<PortalInstanceInfo?> ContactAsync(bool stop, CancellationToken token) =>
+		ExchangeAsync([stop ? (byte)2 : (byte)1], token);
+
+	/// <summary>Requested only after a desktop user confirms. The server compares the identity, not just the profile/port.</summary>
+	public async Task StopConnectedAsync(Guid instanceId, CancellationToken token)
+	{
+		if (instanceId == Guid.Empty) throw new InvalidOperationException("This Portal predates desktop shutdown. Stop it in its terminal.");
+		var reply = await ExchangeAsync([3, .. instanceId.ToByteArray()], token);
+		if (reply?.InstanceId != instanceId || reply.State != "stopping")
+			throw new InvalidOperationException("The connected Portal is no longer available. Disconnect and reopen Orchestra to connect again.");
+
+		// The lifetime owner releases this lock after host disposal (including afterStop hooks).
+		// Another Portal may immediately replace it; never send a stop to that instance.
+		while (true)
+		{
+			token.ThrowIfCancellationRequested();
+			using (var released = TryLock("owner")) { if (released is not null) return; }
+			var current = await ContactAsync(false, token);
+			if (current is not null && current.InstanceId != instanceId) return;
+			await Task.Delay(150, token);
+		}
+	}
+
+	private async Task<PortalInstanceInfo?> ExchangeAsync(byte[] request, CancellationToken token)
 	{
 		using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
 		deadline.CancelAfter(TimeSpan.FromSeconds(2));
@@ -52,7 +75,7 @@ internal sealed class PortalProfile
 		try
 		{
 			await pipe.ConnectAsync(200, deadline.Token);
-			await pipe.WriteAsync(new byte[] { stop ? (byte)2 : (byte)1 }, deadline.Token);
+			await pipe.WriteAsync(request, deadline.Token);
 			var header = new byte[4]; await pipe.ReadExactlyAsync(header, deadline.Token);
 			var length = BinaryPrimitives.ReadInt32LittleEndian(header);
 			if (length is < 1 or > 4096) throw new InvalidDataException("Invalid local Portal response.");
@@ -76,7 +99,7 @@ internal sealed class PortalProfile
 	}
 }
 
-internal sealed record PortalInstanceInfo(int Pid, string State, string? Url, bool Background);
+internal sealed record PortalInstanceInfo(int Pid, string State, string? Url, bool Background, Guid InstanceId = default, int? RunningExecutions = null);
 
 /// <summary>The OS releases both the ownership lock and pipe on exit, including a crash. No saved PID is trusted.</summary>
 internal sealed class PortalInstance : IAsyncDisposable
@@ -84,20 +107,21 @@ internal sealed class PortalInstance : IAsyncDisposable
 	private readonly CancellationTokenSource _end = new();
 	private FileStream? _owner;
 	private Task? _server;
-	private volatile PortalInstanceInfo _info = new(Environment.ProcessId, "starting", null, false);
-	public void Claim(PortalProfile profile, bool background, IHostApplicationLifetime lifetime)
+	private volatile PortalInstanceInfo _info = new(Environment.ProcessId, "starting", null, false, Guid.NewGuid());
+	public void Claim(PortalProfile profile, bool background, IHostApplicationLifetime lifetime, Func<int> runningExecutions)
 	{
 		_owner = profile.TryLock("owner") ?? throw new InvalidOperationException("A Portal for this configuration is already running or starting. Use 'orchestra open' to reconnect.");
 		_info = _info with { Background = background };
-		_server = ServeAsync(NewPipe(profile.PipeName), profile.PipeName, lifetime);
+		_server = ServeAsync(NewPipe(profile.PipeName), profile.PipeName, lifetime, runningExecutions);
 	}
 	public void Ready(IEnumerable<string> addresses)
 	{
 		var url = addresses.Select(PortalProfile.LocalOrigin).FirstOrDefault(u => u is not null);
-		_info = _info with { State = "ready", Url = url };
+		var starting = _info;
+		if (starting.State == "starting") Interlocked.CompareExchange(ref _info, starting with { State = "ready", Url = url }, starting);
 	}
 	private static NamedPipeServerStream NewPipe(string name) => new(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-	private async Task ServeAsync(NamedPipeServerStream firstPipe, string name, IHostApplicationLifetime lifetime)
+	private async Task ServeAsync(NamedPipeServerStream firstPipe, string name, IHostApplicationLifetime lifetime, Func<int> runningExecutions)
 	{
 		NamedPipeServerStream? first = firstPipe;
 		while (!_end.IsCancellationRequested)
@@ -108,13 +132,21 @@ internal sealed class PortalInstance : IAsyncDisposable
 				await pipe.WaitForConnectionAsync(_end.Token);
 				using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_end.Token); timeout.CancelAfter(TimeSpan.FromSeconds(2));
 				var cmd = new byte[1]; await pipe.ReadExactlyAsync(cmd, timeout.Token);
-				if (cmd[0] is not (1 or 2)) continue;
+				if (cmd[0] is not (1 or 2 or 3)) continue;
 				var stop = cmd[0] == 2 && _info.Background;
+				if (cmd[0] == 3)
+				{
+					var id = new byte[16]; await pipe.ReadExactlyAsync(id, timeout.Token);
+					stop = new Guid(id) == _info.InstanceId;
+				}
 				if (stop) _info = _info with { State = "stopping" };
-				var payload = JsonSerializer.SerializeToUtf8Bytes(_info); var header = new byte[4];
-				BinaryPrimitives.WriteInt32LittleEndian(header, payload.Length);
-				await pipe.WriteAsync(header, timeout.Token); await pipe.WriteAsync(payload, timeout.Token); await pipe.FlushAsync(timeout.Token);
-				if (stop) lifetime.StopApplication();
+				try
+				{
+					var payload = JsonSerializer.SerializeToUtf8Bytes(_info with { RunningExecutions = runningExecutions() }); var header = new byte[4];
+					BinaryPrimitives.WriteInt32LittleEndian(header, payload.Length);
+					await pipe.WriteAsync(header, timeout.Token); await pipe.WriteAsync(payload, timeout.Token); await pipe.FlushAsync(timeout.Token);
+				}
+				finally { if (stop) lifetime.StopApplication(); }
 			}
 			catch (OperationCanceledException) { /* shutdown or abandoned client */ }
 			catch (IOException) { /* a launcher can disappear without affecting workflows */ }

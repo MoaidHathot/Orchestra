@@ -126,6 +126,39 @@ public sealed class OpenCommandTests : IAsyncLifetime
 		finally { if (!portal.HasExited) portal.Kill(true); await portal.WaitForExitAsync(); await Task.WhenAll(stdout, stderr); }
 	}
 
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task ConfirmedDesktopStopTargetsExactlyTheConnectedHostAndRunsItsShutdownHooks(bool background)
+	{
+		var marker = Path.Combine(_dir, "stopped");
+		var hook = Path.Combine(_dir, "after-stop.cjs");
+		File.WriteAllText(hook, "require('node:fs').writeFileSync(process.argv[2], 'graceful');");
+		File.WriteAllText(Path.Combine(_dir, "orchestra.services.json"), JsonSerializer.Serialize(new { services = new[] { new {
+			name = "shutdown-marker", type = "command", command = "node", arguments = new[] { hook, marker }, runAt = "afterStop" } } }));
+		using var foreground = background ? null : Spawn("portal");
+		var stdout = foreground?.StandardOutput.ReadToEndAsync(); var stderr = foreground?.StandardError.ReadToEndAsync();
+		try
+		{
+			if (background) (await Run("open", "--print-url")).Exit.Should().Be(0);
+			var profile = new PortalProfile(Config);
+			using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25)); PortalInstanceInfo? instance;
+			do { instance = await profile.ContactAsync(false, timeout.Token); if (instance?.State != "ready") await Task.Delay(50, timeout.Token); } while (instance?.State != "ready");
+			instance.InstanceId.Should().NotBeEmpty(); instance.RunningExecutions.Should().Be(0);
+			Func<Task> staleWindow = () => profile.StopConnectedAsync(Guid.NewGuid(), timeout.Token);
+			await staleWindow.Should().ThrowAsync<InvalidOperationException>();
+			(await profile.ContactAsync(false, timeout.Token))!.State.Should().Be("ready");
+			await profile.StopConnectedAsync(instance.InstanceId, timeout.Token);
+			File.ReadAllText(marker).Should().Be("graceful");
+			(await profile.ContactAsync(false, timeout.Token)).Should().BeNull();
+			if (foreground is not null) { await foreground.WaitForExitAsync(timeout.Token); foreground.ExitCode.Should().Be(0); }
+		}
+		finally
+		{
+			if (foreground is not null) { if (!foreground.HasExited) foreground.Kill(true); await foreground.WaitForExitAsync(); await Task.WhenAll(stdout!, stderr!); }
+		}
+	}
+
 	public async Task DisposeAsync()
 	{
 		var profile = new PortalProfile(Config);
