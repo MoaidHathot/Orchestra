@@ -122,14 +122,6 @@ export default function ActiveOrchestrationCard({
     return `${hours}h ${minutes % 60}m`;
   };
 
-  const getStatusColor = (): string => {
-    if (isCancelling) return 'var(--warning)';
-    if (isRunning) return 'var(--primary)';
-    if (isManual) return 'var(--text-dim)';
-    if (isDisabled) return 'var(--text-dim)';
-    return 'var(--warning)';
-  };
-
   const getStatusBadgeClass = (): string => {
     if (isCancelling) return 'cancelling';
     if (isRunning) return 'running';
@@ -187,7 +179,7 @@ export default function ActiveOrchestrationCard({
         <span style={{ width: '12px', height: '12px', display: 'inline-flex' }}>
           <Icons.Clock />
         </span>
-        Pending
+        Enabled
       </>
     );
   };
@@ -196,10 +188,7 @@ export default function ActiveOrchestrationCard({
     || (orch as unknown as { triggerType?: string })?.triggerType;
   const hasTrigger = !!triggerType && triggerType.toLowerCase() !== 'manual';
 
-  // Tertiary actions that live in the header kebab. The kebab is the
-  // touch/keyboard-friendly fallback for Run (since the primary affordance is
-  // a hover-revealed chip in the bottom-right corner of the card, which
-  // isn't reachable on touch without hover). Webhook URL copy is webhook-only.
+  // Keep the familiar Run shortcut in the menu beside webhook-specific actions.
   // We deliberately do NOT add a redundant "Open" item — the entire card is
   // already clickable to open the modal.
   const kebabItems: CardKebabMenuItem[] = [];
@@ -211,7 +200,7 @@ export default function ActiveOrchestrationCard({
       onClick: () => onRun(orchToRun),
     });
   }
-  if (!isRunning && execution.triggeredBy === 'webhook' && execution.webhookUrl) {
+  if (!isRunning && execution.triggeredBy?.toLowerCase() === 'webhook' && execution.webhookUrl) {
     const webhookUrl = execution.webhookUrl;
     kebabItems.push({
       label: 'Copy webhook URL',
@@ -240,22 +229,16 @@ export default function ActiveOrchestrationCard({
     contextSections.length > 0;
   const hasLabels = (orch?.tags?.length ?? 0) > 0 || matchedProfiles.length > 0;
 
-  // Run is no longer in the bottom action row — it's a hover-revealed chip
-  // overlaid at the bottom-right of the card, plus a kebab fallback. The
-  // action row is reserved for the always-visible Cancel safety affordance
-  // on running cards.
   const showRun = !isRunning && onRun != null && orch != null;
   const showCancel = isRunning && onCancel != null;
-  const hasActionButtons = showCancel;
+  const steps = execution.stepCount ?? orch?.steps?.length;
+  const total = execution.totalSteps ?? 0;
+  const completed = Math.min(total, Math.max(0, execution.completedSteps ?? 0));
 
   return (
     <div
       className={`orch-card ${isDisabled ? 'orch-card-disabled' : ''}`}
-      style={{
-        borderLeft: `4px solid ${getStatusColor()}`,
-        cursor: 'pointer',
-        opacity: isDisabled ? 0.6 : 1,
-      }}
+      data-state={getStatusBadgeClass()}
       onClick={() => onView(execution, orch)}
     >
       <div className="card-header">
@@ -292,9 +275,11 @@ export default function ActiveOrchestrationCard({
               }}
             />
           )}
-          <div className="card-title" style={{ flex: 1, minWidth: 0 }}>
+          <button type="button" className="card-title" style={{ flex: 1, minWidth: 0 }}
+            aria-label={`Open ${execution.orchestrationName}`} title={execution.orchestrationName}
+            onClick={e => { e.stopPropagation(); onView(execution, orch); }}>
             {execution.orchestrationName}
-          </div>
+          </button>
           {awaitingInput && (
             <span
               className="waiting-inputs-chip"
@@ -309,6 +294,16 @@ export default function ActiveOrchestrationCard({
       </div>
 
       <div className="card-body">
+        {!isRunning && orch?.description && <p className="card-description" title={orch.description}>{orch.description}</p>}
+        {isRunning && (total > 0 || execution.currentStep) && (
+          <div className="run-progress">
+            <div className="run-progress-label">
+              <span>{execution.currentStep ? `Current step: ${execution.currentStep}` : 'Progress'}</span>
+              {total > 0 && <span>{completed}/{total} steps</span>}
+            </div>
+            {total > 0 && <progress aria-label="Run progress" value={completed} max={total} />}
+          </div>
+        )}
         <div className="card-meta-grid">
           {isRunning ? (
             <>
@@ -356,84 +351,19 @@ export default function ActiveOrchestrationCard({
                 </div>
               )}
 
-              {/* Progress bar for running orchestrations */}              {execution.totalSteps != null && execution.totalSteps > 0 && (
-                <div className="card-meta-item" style={{ gridColumn: '1 / -1' }}>
-                  <div
-                    className="card-meta-label"
-                    style={{ display: 'flex', justifyContent: 'space-between' }}
-                  >
-                    <span>Progress</span>
-                    <span>
-                      {execution.completedSteps || 0}/{execution.totalSteps} steps
-                    </span>
-                  </div>
-                  <div
-                    style={{
-                      height: '8px',
-                      background: 'var(--bg-secondary)',
-                      borderRadius: '4px',
-                      marginTop: '4px',
-                      overflow: 'hidden',
-                      border: '1px solid var(--border)',
-                      boxSizing: 'content-box',
-                      position: 'relative',
-                    }}
-                    // Surface the current step on hover instead of as a separate row;
-                    // saves ~14 px of vertical space and keeps the bar self-contained.
-                    title={execution.currentStep
-                      ? `Current step: ${execution.currentStep}`
-                      : undefined}
-                  >
-                    {(() => {
-                      const completed = execution.completedSteps || 0;
-                      const total = execution.totalSteps!;
-                      const hasCurrentStep = !!execution.currentStep;
-                      const progressPercent = hasCurrentStep
-                        ? ((completed + 0.5) / total) * 100
-                        : (completed / total) * 100;
-                      const finalWidth = Math.max(progressPercent, hasCurrentStep ? 5 : 0);
-                      return (
-                        <div
-                          style={{
-                            position: 'absolute',
-                            top: 0,
-                            left: 0,
-                            bottom: 0,
-                            width: `${finalWidth}%`,
-                            background: hasCurrentStep ? 'var(--warning)' : 'var(--success)',
-                            borderRadius: '3px',
-                            transition: 'width 0.3s ease',
-                          }}
-                        />
-                      );
-                    })()}
-                  </div>
-                </div>
-              )}
             </>
           ) : isManual || isDisabled ? (
-            // Inline pipe-separated summary instead of a labelled 2x2 grid (~50 px saved).
-            // Description (when present) renders below on a single clamped line with a
-            // tooltip carrying the full text. The card-meta-item wrapper keeps the same
-            // grid-row affordance for any future siblings that opt back into a grid cell.
+            // Manual and disabled definitions need only a short metadata line.
             <div className="card-meta-item" style={{ gridColumn: '1 / -1' }}>
               <InlineMetaRow
                 segments={[
                   { value: isManual ? 'Manual (no trigger)' : 'Trigger disabled', title: 'Trigger type' },
-                  orch?.steps?.length
-                    ? { value: `${orch.steps.length} ${orch.steps.length === 1 ? 'step' : 'steps'}`, title: 'Number of steps' }
+                  steps
+                    ? { value: `${steps} ${steps === 1 ? 'step' : 'steps'}`, title: 'Number of steps' }
                     : null,
+                  execution.runCount ? { value: `${execution.runCount} ${execution.runCount === 1 ? 'run' : 'runs'}`, title: `Run count: ${execution.runCount}` } : null,
                 ]}
               />
-              {orch?.description && (
-                <div
-                  className="card-description"
-                  style={{ marginTop: '2px' }}
-                  title={orch.description}
-                >
-                  {orch.description}
-                </div>
-              )}
             </div>
           ) : (
             // Pending (scheduler / loop / webhook) — single inline summary line.
@@ -451,10 +381,10 @@ export default function ActiveOrchestrationCard({
                     : null,
                   execution.status
                     ? { value: execution.status, title: 'Status' }
-                    : { value: 'Scheduled', title: 'Status' },
-                  (execution.stepCount ?? orch?.steps?.length)
+                    : null,
+                  steps
                     ? {
-                        value: `${execution.stepCount ?? orch!.steps!.length} ${(execution.stepCount ?? orch!.steps!.length) === 1 ? 'step' : 'steps'}`,
+                        value: `${steps} ${steps === 1 ? 'step' : 'steps'}`,
                         title: 'Number of steps',
                       }
                     : null,
@@ -504,101 +434,34 @@ export default function ActiveOrchestrationCard({
           </div>
         )}
 
-        {/*
-         * Labels row — tags and profiles share a single flex-wrap line; each
-         * has its own overflow control ("+N more"). Visually distinct via
-         * their existing .tag-chip and .profile-badge styling.
-         */}
-        {hasLabels && (
-          <div className="card-labels-row">
-            {orch?.tags && orch.tags.length > 0 && (
-              <OverflowChipRow
-                className="orch-tags"
-                style={{ margin: 0 }}
-                items={orch.tags}
-                cap={3}
-                renderItem={(tag) => (
-                  <span key={tag} className={`tag-chip ${tag === '*' ? 'tag-wildcard' : ''}`}>
-                    <Icons.Tag />{tag}
-                  </span>
-                )}
-                moreLabel={(count) => `+${count} more`}
-                moreClassName="tag-chip"
-              />
+        {(hasLabels || showRun || showCancel) && (
+          <div className="card-footer">
+            {hasLabels && (
+              <div className="card-labels-row">
+                {!!orch?.tags?.length && <OverflowChipRow
+                  className="orch-tags" style={{ margin: 0 }} items={orch.tags} cap={3}
+                  renderItem={tag => <span key={tag} className={`tag-chip ${tag === '*' ? 'tag-wildcard' : ''}`}><Icons.Tag />{tag}</span>}
+                  moreLabel={count => `+${count} more`} moreClassName="tag-chip"
+                />}
+                {matchedProfiles.length > 0 && <OverflowChipRow
+                  className="orch-profiles" style={{ margin: 0 }} items={matchedProfiles} cap={3}
+                  renderItem={p => <span key={p.id} className={`profile-badge ${p.isActive ? 'active' : ''}`}><Icons.Shield />{p.name}</span>}
+                  moreLabel={count => `+${count} more`} moreClassName="profile-badge"
+                />}
+              </div>
             )}
-            {matchedProfiles.length > 0 && (
-              <OverflowChipRow
-                className="orch-profiles"
-                style={{ margin: 0 }}
-                items={matchedProfiles}
-                cap={3}
-                renderItem={(p) => (
-                  <span key={p.id} className={`profile-badge ${p.isActive ? 'active' : ''}`}>
-                    <Icons.Shield />{p.name}
-                  </span>
-                )}
-                moreLabel={(count) => `+${count} more`}
-                moreClassName="profile-badge"
-              />
-            )}
-          </div>
-        )}
-
-        {/*
-         * Action row — reserved for the always-visible Cancel safety affordance
-         * on running cards. Run is no longer rendered here; it's a hover-only
-         * chip overlaid at the bottom-right (see .orch-card-run-chip below) plus
-         * a kebab-menu fallback for touch/keyboard users. The wrapper is
-         * skipped entirely when there is no button to render so non-running
-         * cards lose the whole row at rest (no margin, no padding).
-         *
-         * The .card-actions class pins this row to the bottom of the card via
-         * `margin-top: auto` so the Cancel button sits consistently regardless
-         * of how much content lives above it.
-         */}
-        {hasActionButtons && (
-          <div className="card-actions">
-            {showCancel && (
-              <button
-                className="btn btn-danger btn-sm btn-card-action"
-                onClick={(e: React.MouseEvent) => {
-                  e.stopPropagation();
-                  if (execution.executionId) {
-                    onCancel!(execution.executionId);
-                  }
-                }}
-              >
-                <Icons.X /> Cancel
-              </button>
+            {(showRun || showCancel) && (
+              <div className="card-actions">
+                {showRun && <button type="button" className="orch-card-run-chip"
+                  onClick={e => { e.stopPropagation(); onRun(orch); }}
+                  title={`Run ${execution.orchestrationName}`} aria-label={`Run ${execution.orchestrationName}`}><Icons.Play />Run</button>}
+                {showCancel && <button type="button" className="btn btn-danger btn-sm btn-card-action"
+                  onClick={e => { e.stopPropagation(); if (execution.executionId) onCancel(execution.executionId); }}><Icons.X /> Cancel</button>}
+              </div>
             )}
           </div>
         )}
       </div>
-
-      {/*
-       * Hover-revealed Run chip — icon-only pill in the bottom-right corner,
-       * absolutely positioned so it does not affect card height. Hidden at
-       * rest, revealed on `.orch-card:hover`, `.orch-card:focus-within`, or
-       * `.orch-card-run-chip:focus-visible`. On touch devices (no hover) the
-       * chip is permanently visible via `@media (hover: none)` in App.css.
-       *
-       * The Run action is also exposed through the kebab menu's "Run" item,
-       * so touch and keyboard users always have a discoverable path even
-       * without the hover state.
-       */}
-      {showRun && (
-        <button
-          className="orch-card-run-chip"
-          onClick={(e: React.MouseEvent) => {
-            e.stopPropagation();
-            onRun!(orch!);
-          }}
-          title={`Run ${execution.orchestrationName}`}
-          aria-label={`Run ${execution.orchestrationName}`}
-        >
-          <Icons.Play />
-        </button>
-      )}
     </div>
   );
 }

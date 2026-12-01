@@ -92,7 +92,7 @@ export default function WorkspaceModal({ initialTab, onClose, onRun, onImport, o
 
   return <div className="modal-overlay visible" ref={trap}>
     <div className="modal workspace-modal" role="dialog" aria-modal="true" aria-label="Orchestra workspace">
-      <header className="modal-header"><div><h1>Orchestra workspace</h1><p className="text-muted">Set up, create, and make it yours.</p></div>
+      <header className="modal-header"><div><h1>Orchestra workspace</h1><p className="text-muted">Workflows, providers, and host settings.</p></div>
         <button className="modal-close" aria-label={changed ? 'Close and discard unsaved settings' : 'Close workspace'} onClick={close}><Icons.X /></button>
       </header>
       <nav className="workspace-tabs" role="tablist" aria-label="Workspace sections">
@@ -110,7 +110,7 @@ export default function WorkspaceModal({ initialTab, onClose, onRun, onImport, o
           {settings.error && <div role="alert" className="workspace-error">Configuration could not be parsed: {settings.error}<br />File: {settings.configPath}</div>}
           {workspace.initializationError && <div role="alert" className="workspace-error">{workspace.initializationError}</div>}
           {tab === 'welcome' && <>
-            <section className="workspace-hero"><h2>From an idea to a running workflow</h2><p>Start with a demo, connect an agent, then describe what you want Orchestra to do.</p>
+            <section className="workspace-hero"><h2>Give the busywork a workflow.</h2><p>Try a local demo, connect an agent, or bring a workflow of your own.</p>
               <div className="workspace-actions"><button className="btn btn-primary" disabled={busy} onClick={() => { void start('demo'); }}>Try the demo</button><button className="btn" onClick={() => setTab('providers')}>Connect an agent</button><button className="btn" onClick={onImport}>Import a workflow</button></div>
               <small>The demo uses your installed .NET runtime and runs without agent credentials.</small>
             </section>

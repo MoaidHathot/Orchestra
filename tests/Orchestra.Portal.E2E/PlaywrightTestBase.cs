@@ -69,12 +69,7 @@ public abstract class PlaywrightTestBase : IClassFixture<PortalServerFixture>, I
 	protected async Task NavigateToPortalAsync()
 	{
 		await Page.GotoAsync(Server.BaseUrl);
-		// Wait for the React app to render - check for any of these indicators
-		// The app renders "Orchestrations" text and has an app-container div
-		await Page.WaitForFunctionAsync(
-			"() => document.body.innerText.includes('Orchestrations') || document.querySelector('.app-container') !== null",
-			null,
-			new() { Timeout = 15000 });
+		await Page.GetByRole(AriaRole.Heading, new() { Name = "Workflow overview", Exact = true }).WaitForAsync(new() { Timeout = 15000 });
 	}
 
 	/// <summary>

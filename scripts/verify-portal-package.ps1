@@ -128,6 +128,7 @@ try {
   }
 
   $portal = Start-Portal $tool 'first-start'
+  if ((Invoke-Portal $portal '/api/status').version -ne $reported.Split('+')[0]) { throw 'Installed tool and running host versions differ.' }
   $initial = Invoke-Portal $portal '/api/workspace'
   if (-not $initial.showWelcome) { throw 'A fresh profile did not show onboarding.' }
   if ($initial.workflowDirectory -ne (Join-Path $data 'workspace/orchestrations')) { throw "Unexpected workspace: $($initial.workflowDirectory)" }

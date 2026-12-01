@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { Icons } from '../icons';
 
 interface Request {
   id: string; created: string; server: string; endpoint: string; tenant: string; client: string;
@@ -92,7 +93,7 @@ export default function AuthenticationInbox() {
   }
   const history = older ?? snapshot?.history ?? [];
   const signIns = new Set<string>();
-  return <><button className="btn" onClick={() => { setOpen(true); setNotice(''); }}>Authentication inbox{notice && ` · ${notice}`}</button>
+  return <><button className="btn" onClick={() => { setOpen(true); setNotice(''); }}><Icons.Lock />Authentication inbox{notice && <span className="inbox-notice" title={`Latest notification: ${notice}`} aria-label={`Latest notification: ${notice}`}>New</span>}</button>
     {open && createPortal(<div className="modal-overlay visible" ref={trap}><section className="modal modal-lg" role="dialog" aria-modal="true" aria-label="Authentication inbox">
       <header className="modal-header"><h2>Authentication inbox</h2><button className="modal-close" onClick={close} aria-label="Close authentication inbox">×</button></header>
       <div className="modal-body" style={{ overflowWrap: 'anywhere' }}>

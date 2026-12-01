@@ -72,6 +72,7 @@ export default function CompanionWindow({ children }: { children: React.ReactNod
 
   return <div className="companion-window">
     {apps.length > 0 && <nav className="companion-nav" aria-label="Orchestra apps">
+      <span className="companion-label" aria-hidden="true">Apps</span>
       <div role="tablist" aria-label="App tabs">{tab(null, 'Dashboard')}{apps.filter(canEmbed).map(a => tab(a.id, a.title))}</div>
       {apps.filter(a => !canEmbed(a)).map(a => <a key={a.id} href={a.url} target="_blank" rel="noopener noreferrer" aria-label={`Open ${a.title} in browser`}>{a.title} ↗</a>)}
     </nav>}

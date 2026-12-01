@@ -5,10 +5,12 @@
 .workspace-modal p { line-height: 1.55; }
 .workspace-tabs { display: flex; gap: 4px; padding: 8px 16px; overflow-x: auto; border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .workspace-tabs button { border: 0; background: transparent; color: var(--text-muted); border-radius: 6px; padding: 9px 12px; white-space: nowrap; cursor: pointer; }
-.workspace-tabs button[aria-selected="true"] { background: var(--bg-tertiary, var(--surface)); color: var(--text); font-weight: 600; }
+.workspace-tabs button[aria-selected="true"] { background: var(--accent-soft); color: var(--accent-hover); font-weight: 600; }
 .workspace-tabs button:focus-visible, .workspace-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .workspace-body { overflow-y: auto; min-height: 320px; padding: 24px; }
-.workspace-hero { border: 1px solid var(--border); border-radius: 12px; padding: 24px; margin-bottom: 18px; background: var(--bg-secondary); }
+.workspace-hero { border: 1px solid var(--border); border-inline-start: 3px solid var(--brand); border-radius: 10px; padding: 24px; margin-bottom: 18px; background: var(--bg-secondary); }
+.workspace-hero h2 { font-size: clamp(24px, 3vw, 32px); line-height: 1.15; letter-spacing: -.04em; }
+.workspace-hero p, .workspace-hero small { color: var(--text-muted); }
 .workspace-card { padding: 18px; margin: 16px 0; border: 1px solid var(--border); border-radius: 9px; }
 .workspace-card summary { cursor: pointer; font-weight: 600; }
 .workspace-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 14px 0; }

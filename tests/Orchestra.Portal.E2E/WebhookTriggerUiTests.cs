@@ -23,14 +23,12 @@ public class WebhookTriggerUiTests : PlaywrightTestBase
 		// Act
 		await NavigateToPortalAsync();
 
-		// Assert - Portal should load and show orchestrations area
-		var pageContent = await Page.ContentAsync();
-		pageContent.Should().Contain("Orchestrations");
+		await Page.GetByRole(AriaRole.Heading, new() { Name = "Workflow overview", Exact = true }).WaitForAsync();
 		using var http = new HttpClient();
 		var status = await http.GetFromJsonAsync<JsonElement>($"{Server.BaseUrl}/api/status");
 		var version = status.GetProperty("version").GetString();
 		version.Should().NotBeNullOrWhiteSpace();
-		await Page.GetByRole(AriaRole.Navigation, new() { Name = "Orchestrations sidebar" })
+		await Page.GetByRole(AriaRole.Navigation, new() { Name = "Workspace navigation" })
 			.GetByText($"v{version}", new() { Exact = true }).WaitForAsync();
 	}
 
@@ -52,31 +50,14 @@ public class WebhookTriggerUiTests : PlaywrightTestBase
 		var result = JsonSerializer.Deserialize<JsonElement>(await response.Content.ReadAsStringAsync());
 		var orchestrationId = result.GetProperty("id").GetString();
 
-		// Refresh the page to see the new orchestration
 		await Page.ReloadAsync();
-		await Task.Delay(1000);
-
-		// Act - Enable the trigger via UI
-		// Find the orchestration card and click enable toggle
-		var orchestrationCard = Page.Locator($"[data-orchestration-id='{orchestrationId}'], .orchestration-card").First;
-
-		// Look for enable/disable toggle or button
-		var toggleButton = orchestrationCard.Locator("button:has-text('Enable'), input[type='checkbox'], .trigger-toggle").First;
-		if (await toggleButton.CountAsync() > 0)
-		{
-			await toggleButton.ClickAsync();
-			await Task.Delay(500);
-		}
-
-		// Assert - Check the Active Orchestrations pane
-		var activePaneVisible = await Page.Locator("text=Active Orchestrations, text=Pending, .active-pane").First.IsVisibleAsync();
-
-		if (activePaneVisible)
-		{
-			// Look for webhook URL in the active pane
-			var webhookUrlVisible = await Page.Locator("text=/api/webhook/, text=POST /api/webhook").First.IsVisibleAsync();
-			webhookUrlVisible.Should().BeTrue("Webhook URL should be displayed in active orchestrations pane");
-		}
+		var name = await Page.Locator($"[data-orchestration-id='{orchestrationId}'] .orch-name").InnerTextAsync();
+		var card = Page.Locator(".orch-card").Filter(new() { Has = Page.GetByRole(AriaRole.Button, new() { Name = $"Open {name}", Exact = true }) });
+		await card.GetByRole(AriaRole.Button, new() { Name = "Disable trigger", Exact = true }).ClickAsync();
+		await card.GetByRole(AriaRole.Button, new() { Name = "Enable trigger", Exact = true }).ClickAsync();
+		await card.GetByText("Enabled", new() { Exact = true }).WaitForAsync();
+		await card.GetByRole(AriaRole.Button, new() { Name = "More actions" }).ClickAsync();
+		await card.GetByRole(AriaRole.Menuitem, new() { Name = "Copy webhook URL" }).WaitForAsync();
 	}
 
 	[Fact]
@@ -243,11 +224,8 @@ public class WebhookTriggerUiTests : PlaywrightTestBase
 			"steps": [
 				{
 					"name": "echo-step",
-					"type": "Prompt",
-					"dependsOn": [],
-					"systemPrompt": "You are a test assistant.",
-					"userPrompt": "Simply respond with: Test completed successfully",
-					"model": "claude-opus-4.6"
+					"type": "Transform",
+					"template": "Test completed successfully"
 				}
 			]
 		}

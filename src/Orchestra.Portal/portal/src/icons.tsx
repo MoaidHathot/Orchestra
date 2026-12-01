@@ -1,6 +1,11 @@
 import React from 'react';
 
 export const Icons = {
+  Settings: (): React.JSX.Element => (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+      <path d="M2 5h4m4 0h4M2 11h7m4 0h1" /><circle cx="8" cy="5" r="2" /><circle cx="11" cy="11" r="2" />
+    </svg>
+  ),
   Search: (): React.JSX.Element => (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
       <path d="M11.5 7a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0Zm-.82 4.74a6 6 0 1 1 1.06-1.06l3.04 3.04-1.06 1.06-3.04-3.04Z" />
@@ -299,8 +304,9 @@ export function getOriginIcon(origin: RunOrigin | undefined): React.JSX.Element 
 }
 
 export function getTriggerIcon(triggeredBy: string | undefined): React.JSX.Element {
-  if (triggeredBy?.startsWith('watcher:')) return <Icons.Eye />;
-  switch (triggeredBy) {
+  const kind = triggeredBy?.toLowerCase();
+  if (kind?.startsWith('watcher:')) return <Icons.Eye />;
+  switch (kind) {
     case 'manual':
       return <Icons.Play />;
     case 'scheduler':

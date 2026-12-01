@@ -23,7 +23,7 @@ describe('workflow import', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Scan' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: /starter.yaml/ }));
     expect(await screen.findByText('yaml-answer')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Add Orchestrations' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add workflows' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('File was changed externally');
     expect(added).toHaveBeenCalledOnce();
     expect(close).not.toHaveBeenCalled();
@@ -43,6 +43,6 @@ describe('workflow import', () => {
     finishPreview({ json: '{}', definition: { name: 'stale-workflow' }, errors: [] });
     await waitFor(() => expect(screen.getByLabelText('Folder Path')).toHaveValue('/different'));
     expect(screen.queryByText('stale-workflow')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Add Orchestrations' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Add workflows' })).toBeDisabled();
   });
 });

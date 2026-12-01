@@ -237,9 +237,9 @@ function AddModal({ open, onClose, onAdded }: Props): React.JSX.Element {
 
   return (
     <div className={`modal-overlay ${open ? 'visible' : ''}`} ref={trapRef}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label="Orchestrations" style={{ maxWidth: previewFile ? '1000px' : '600px', transition: 'max-width 0.2s ease' }}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Add workflows" style={{ maxWidth: previewFile ? '1000px' : '600px', transition: 'max-width 0.2s ease' }}>
         <div className="modal-header">
-          <div className="modal-title"><Icons.Workflow /> Orchestrations</div>
+          <div className="modal-title"><Icons.Workflow /> Add workflows</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <button className="btn btn-sm" onClick={() => setExportModal(true)} title="Export orchestrations to files">
               <Icons.Download /> Export
@@ -517,7 +517,7 @@ function AddModal({ open, onClose, onAdded }: Props): React.JSX.Element {
             onClick={addOrchestrations}
             disabled={loading || (activeTab === 'browse' ? selectedFiles.length === 0 : !jsonContent.trim())}
           >
-            {loading ? <div className="spinner"></div> : 'Add Orchestrations'}
+            {loading ? <div className="spinner"></div> : 'Add workflows'}
           </button>
         </div>
       </div>

@@ -57,6 +57,7 @@ import WaitingInputsModal from './components/modals/WaitingInputsModal';
 import HostModal from './components/modals/HostModal';
 import ProfileSelector from './components/ProfileSelector';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import { getFocusableElements } from './hooks/useFocusTrap';
 import { useDashboardData } from './hooks/useDashboardData';
 import { usePendingInputs } from './hooks/usePendingInputs';
 
@@ -211,6 +212,17 @@ function App(): React.JSX.Element {
   const [activeStatusFilter, setActiveStatusFilter] = useState<ActiveStatusFilter>('all');
   const [selectedOrchId, setSelectedOrchId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const closeMenuRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    closeMenuRef.current?.focus();
+    const narrow = window.matchMedia('(max-width: 768px)');
+    const onResize = () => { if (!narrow.matches) setSidebarOpen(false); };
+    narrow.addEventListener('change', onResize);
+    return () => narrow.removeEventListener('change', onResize);
+  }, [sidebarOpen]);
+  const closeDrawer = useCallback(() => { setSidebarOpen(false); menuButtonRef.current?.focus(); }, []);
 
   // Track run contexts per execution ID (from SSE run-context events)
   const runContextsRef = useRef<Map<string, RunContext>>(new Map());
@@ -378,18 +390,9 @@ function App(): React.JSX.Element {
       ? orchestrations.filter(o => orchMatchesProfileFilter(o.id, mainPaneProfileFilter))
       : orchestrations;
 
-    // Build a set of running orchestration IDs from active data (unfiltered — always show running)
-    const runningExecsByOrchId = new Map<string, CardExecution[]>();
-    for (const exec of activeData.running) {
-      const existing = runningExecsByOrchId.get(exec.orchestrationId) || [];
-      existing.push(exec);
-      runningExecsByOrchId.set(exec.orchestrationId, existing);
-    }
-
     const running: CardExecution[] = [];
     const enabled: CardExecution[] = [];
     const disabled: CardExecution[] = [];
-    const matchedOrchIds = new Set(matchedOrchs.map(o => o.id));
 
     // Build a lookup from pending data for trigger metadata (nextFireTime, etc.)
     const pendingByOrchId = new Map(
@@ -448,7 +451,7 @@ function App(): React.JSX.Element {
     }
 
     return { running, enabled, disabled };
-  }, [orchestrations, activeData, mainPaneProfileFilter, orchMatchesProfileFilter]);
+  }, [orchestrations, activeData, profiles, mainPaneProfileFilter, orchMatchesProfileFilter]);
 
   const orchestrationById = useMemo(() => {
     return new Map(orchestrations.map(orch => [orch.id, orch]));
@@ -499,6 +502,7 @@ function App(): React.JSX.Element {
   const hasActiveOrchestrationFilters = mainPaneSearchQuery.trim().length > 0
     || mainPaneProfileFilter.length > 0
     || activeStatusFilter !== 'all';
+  const onlyRunningFilter = activeStatusFilter === 'running' && !mainPaneSearchQuery.trim() && mainPaneProfileFilter.length === 0;
 
   // ── Filtered / enabled orchestrations ─────────────────────────────────────
 
@@ -1905,9 +1909,10 @@ function App(): React.JSX.Element {
   // ── Keyboard shortcuts (Escape closes sidebar) ────────────────────────────
   useKeyboardShortcuts({
     onEscape: useCallback(() => {
-      if (sidebarOpen) setSidebarOpen(false);
+      if (document.querySelector('.modal-overlay.visible [aria-modal="true"]')) return;
       if (profileDropdownOpen) setProfileDropdownOpen(false);
-    }, [sidebarOpen, profileDropdownOpen]),
+      else if (sidebarOpen) closeDrawer();
+    }, [sidebarOpen, profileDropdownOpen, closeDrawer]),
   });
 
   // ── Profile filter toggle helpers ──
@@ -1998,32 +2003,56 @@ function App(): React.JSX.Element {
       {/* Mobile sidebar overlay */}
       <div
         className={`sidebar-overlay ${sidebarOpen ? 'visible' : ''}`}
-        onClick={() => setSidebarOpen(false)}
+        onClick={closeDrawer}
         aria-hidden="true"
       />
 
       {/* Left Pane */}
       <nav
+        id="workspace-sidebar"
         className={`left-pane ${sidebarOpen ? 'open' : ''}`}
-        aria-label="Orchestrations sidebar"
+        aria-label="Workspace navigation"
+        onKeyDown={e => {
+          if (!sidebarOpen || e.key !== 'Tab' || !e.currentTarget.contains(e.target as Node)) return;
+          const items = getFocusableElements(e.currentTarget);
+          const first = items[0], last = items[items.length - 1];
+          if (e.target === (e.shiftKey ? first : last)) { e.preventDefault(); (e.shiftKey ? last : first)?.focus(); }
+        }}
       >
         <div className="left-header">
           <div className="app-title">
-            <Icons.Workflow />
-            Orchestra Portal
+            <img className="brand-mark" src="/icons/orchestra.svg?v=handoff" alt="" width="40" height="40" />
+            <span className="brand-wordmark">Orchestra</span>
             {serverStatus.version && (
               <small className="app-version" title={`Orchestra host version ${serverStatus.version}`}>v{serverStatus.version}</small>
             )}
+            <button type="button" ref={closeMenuRef} className="btn-icon sidebar-close" aria-label="Close navigation"
+              onClick={closeDrawer}><Icons.X /></button>
+          </div>
+          <div className="nav-caption"><span>Workspace tools</span><button type="button" className="nav-text-action" onClick={() => { setWorkspaceTab('welcome'); setSidebarOpen(false); }}>Get started</button></div>
+          <div className="workspace-links" role="group" aria-label="Workspace tools">
+            <button type="button" onClick={() => { setBuilderError(''); setBuilderModal(true); setSidebarOpen(false); }}><Icons.Steps />Visual builder</button>
+            <button type="button" onClick={() => { setProfilesModal(true); setSidebarOpen(false); }}><Icons.Shield />Profiles</button>
+            <button type="button" onClick={() => { setMcpsModal({ open: true }); setSidebarOpen(false); }}><Icons.Tool />MCP tools</button>
+            <button type="button" onClick={() => { setWorkspaceTab('providers'); setSidebarOpen(false); }}><Icons.Settings />Settings</button>
+          </div>
+          <div className="review-links" role="group" aria-label="Review queues">
+            <AuthenticationInbox />
+            <button type="button" className="btn" onClick={() => { setWaitingInputsModal(true); setSidebarOpen(false); }}
+              aria-label={pendingInputs.count > 0 ? `Waiting for input (${pendingInputs.count} pending)` : 'Waiting for input'}>
+              <Icons.Hand />Waiting for input
+              {pendingInputs.count > 0 && <span className="waiting-inputs-badge" aria-hidden="true">{pendingInputs.count}</span>}
+            </button>
           </div>
           <div className="search-row" role="search">
             <div className="search-box">
               <span className="search-icon" aria-hidden="true"><Icons.Search /></span>
               <input
                 type="text"
-                placeholder="Search orchestrations, tags..."
+                placeholder="Find a workflow or tag…"
                 value={searchQuery}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSearchQuery(e.target.value)}
-                aria-label="Search orchestrations"
+                aria-label="Search workflow library"
               />
             </div>
             {profiles.length > 0 && (
@@ -2037,43 +2066,6 @@ function App(): React.JSX.Element {
                 sidebarDropdownRef,
               )
             )}
-          </div>
-          <div className="header-btn-row">
-            <button className="btn btn-primary" onClick={() => { setAddModal({ open: true }); setSidebarOpen(false); }}>
-              <Icons.Workflow /> Orchestrations
-            </button>
-            <button className="btn btn-primary" onClick={() => { setProfilesModal(true); setSidebarOpen(false); }}>
-              <Icons.Shield /> Profiles
-            </button>
-          </div>
-          <div className="header-btn-row">
-            <button className="btn" onClick={() => { setBuilderError(''); setBuilderModal(true); setSidebarOpen(false); }}>
-              <Icons.Steps aria-hidden="true" /> Visual Builder
-            </button>
-            <button className="btn" onClick={() => { setMcpsModal({ open: true }); setSidebarOpen(false); }}>
-              <Icons.Tool /> MCP Tools
-            </button>
-          </div>
-          <div className="header-btn-row">
-            <button className="btn" onClick={() => { setWorkspaceTab('welcome'); setSidebarOpen(false); }}>Get started</button>
-            <button className="btn" onClick={() => { setWorkspaceTab('providers'); setSidebarOpen(false); }}>Settings</button>
-          </div>
-          <div className="header-btn-row"><AuthenticationInbox /></div>
-          <div className="header-btn-row">
-            <button
-              className="btn"
-              onClick={() => { setWaitingInputsModal(true); setSidebarOpen(false); }}
-              aria-label={pendingInputs.count > 0
-                ? `Waiting for input (${pendingInputs.count} pending)`
-                : 'Waiting for input'}
-            >
-              <Icons.Hand /> Waiting for Input
-              {pendingInputs.count > 0 && (
-                <span className="waiting-inputs-badge" aria-hidden="true">
-                  {pendingInputs.count}
-                </span>
-              )}
-            </button>
           </div>
         </div>
 
@@ -2094,21 +2086,21 @@ function App(): React.JSX.Element {
           >
             <span className="orchestrations-title" id="orchestrations-title">
               <span className="orchestrations-collapse-caret">{orchestrationsCollapsed ? '\u25B6' : '\u25BC'}</span>
-              Orchestrations
+              Workflow library
               {orchestrationsCollapsed && filteredOrchestrations.length > 0 && (
                 <span className="orchestrations-count-badge">{filteredOrchestrations.length}</span>
               )}
             </span>
           </div>
           {!orchestrationsCollapsed && (
-          <div className="orchestrations-list" role="listbox" aria-label="Orchestrations" aria-labelledby="orchestrations-title">
+          <div className="orchestrations-list" role="listbox" aria-labelledby="orchestrations-title">
           {loading ? (
             <div className="empty-state">
               <div className="spinner"></div>
             </div>
           ) : filteredOrchestrations.length === 0 ? (
             <div className="empty-state">
-              <div className="empty-text">No orchestrations found</div>
+              <div className="empty-text">No workflows found.</div>
             </div>
           ) : (
             filteredOrchestrations.map(orch => (
@@ -2125,6 +2117,7 @@ function App(): React.JSX.Element {
                   setSidebarOpen(false);
                 }}
                 onKeyDown={(e: React.KeyboardEvent) => {
+                  if (e.target !== e.currentTarget) return;
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
                     setSelectedOrchId(orch.id);
@@ -2158,7 +2151,7 @@ function App(): React.JSX.Element {
                           }
                           setSidebarOpen(false);
                         }}
-                        title="Run orchestration"
+                        title="Run workflow"
                         aria-label={`Run ${orch.name}`}
                       >
                         <Icons.Play />
@@ -2167,7 +2160,7 @@ function App(): React.JSX.Element {
                     <button
                       className="btn-icon btn-delete-small"
                       onClick={(e: React.MouseEvent) => deleteOrchestration(orch.id, e)}
-                      title="Remove orchestration"
+                      title="Remove workflow"
                       aria-label={`Remove ${orch.name}`}
                     >
                       <Icons.X />
@@ -2211,16 +2204,16 @@ function App(): React.JSX.Element {
         </div>
 
         {/* History Section */}
-        <div className={`history-section ${historyCollapsed ? 'collapsed' : ''}`} aria-label="Recent executions">
-          <div className="history-header" onClick={toggleHistoryCollapsed} style={{ cursor: 'pointer' }} role="button" aria-expanded={!historyCollapsed} tabIndex={0} onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleHistoryCollapsed(); } }}>
-            <span className="history-title" id="history-title">
-              <span className="history-collapse-caret">{historyCollapsed ? '\u25B6' : '\u25BC'}</span>
-              Recent Executions
+        <div className={`history-section ${historyCollapsed ? 'collapsed' : ''}`} aria-label="Recent runs">
+          <div className="history-header">
+            <button type="button" className="history-title" id="history-title" aria-label="Recent runs" aria-expanded={!historyCollapsed} onClick={toggleHistoryCollapsed}>
+              <span className="history-collapse-caret" aria-hidden="true">{historyCollapsed ? '\u25B6' : '\u25BC'}</span>
+              Recent runs
               {historyCollapsed && filteredHistory.length > 0 && (
                 <span className="history-count-badge">{filteredHistory.length}</span>
               )}
-            </span>
-            <div className="history-header-actions" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
+            </button>
+            <div className="history-header-actions">
               <HistoryFilterSelector
                 state={historyFilters}
                 onChange={updateHistoryFilters}
@@ -2237,7 +2230,7 @@ function App(): React.JSX.Element {
             ) : filteredHistory.length === 0 ? (
               <div className="empty-state" style={{ padding: '20px' }}>
                 <div className="empty-text">
-                  {history.length === 0 ? 'No executions yet' : 'No matching executions'}
+                  {history.length === 0 ? 'Your runs will appear here.' : 'No runs match these filters.'}
                 </div>
                 {history.length > 0 && hideIncomplete && (
                   <button className="btn btn-sm" style={{ marginTop: '8px' }} onClick={toggleHideIncomplete}>
@@ -2309,26 +2302,34 @@ function App(): React.JSX.Element {
 
       {/* Main Pane */}
       <main id="main-content" className="main-pane">
-        <div className="main-header">
+        <header className="main-header">
           <div className="main-heading">
             <button
               className="mobile-menu-btn"
+              ref={menuButtonRef} aria-controls="workspace-sidebar" aria-expanded={sidebarOpen}
               onClick={() => setSidebarOpen(prev => !prev)}
               aria-label="Toggle sidebar menu"
             >
               <Icons.Menu />
             </button>
-            <span className="main-title">Active Orchestrations</span>
+            <div><p className="overview-eyebrow"><span className="wide-eyebrow">Workspace</span><span className="compact-eyebrow">Orchestra {serverStatus.version && <small title={`Orchestra host version ${serverStatus.version}`}>v{serverStatus.version}</small>}</span></p><h1 className="main-title">Workflow overview</h1></div>
           </div>
-          <div className="main-search-area" role="search" aria-label="Search active orchestrations">
+          <div className="main-actions">
+            <button type="button" className="btn btn-primary" onClick={() => setAddModal({ open: true })}><Icons.Plus />Add workflow</button>
+          </div>
+          <div className="status-filters" role="group" aria-label="Filter workflows by status">
+            {ACTIVE_STATUS_FILTERS.map(filter => <button key={filter.id} type="button" aria-pressed={activeStatusFilter === filter.id}
+              onClick={() => setActiveStatusFilter(filter.id)}>{filter.label}<span>{activeStatusCounts[filter.id]}</span></button>)}
+          </div>
+          <div className="main-search-area" role="search" aria-label="Search workflow overview">
             <div className="search-box main-search-box">
               <span className="search-icon" aria-hidden="true"><Icons.Search /></span>
               <input
                 type="text"
-                placeholder="Search active orchestrations, tags, steps..."
+                placeholder="Search workflows, tags, steps…"
                 value={mainPaneSearchQuery}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) => setMainPaneSearchQuery(e.target.value)}
-                aria-label="Search active orchestrations"
+                aria-label="Search workflow overview"
               />
               {mainPaneSearchQuery && (
                 <button
@@ -2351,40 +2352,26 @@ function App(): React.JSX.Element {
                   onManageProfiles={() => setProfilesModal(true)}
                 />
               )}
-              <select
-                className="active-status-select"
-                value={activeStatusFilter}
-                onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setActiveStatusFilter(e.target.value as ActiveStatusFilter)}
-                aria-label="Filter active orchestration status"
-              >
-                {ACTIVE_STATUS_FILTERS.map(filter => (
-                  <option key={filter.id} value={filter.id}>
-                    {filter.label} ({activeStatusCounts[filter.id]})
-                  </option>
-                ))}
-              </select>
             </div>
+            <button type="button" className="btn refresh-workspace" aria-label="Refresh workspace" title="Refresh workspace" onClick={loadData}><Icons.Refresh /></button>
           </div>
-          <div className="main-actions">
-            <button className="btn" onClick={loadData}>Refresh</button>
-          </div>
-        </div>
+        </header>
 
         <div className="cards-container" style={{ overflow: 'auto' }}>
-          {filteredOrchestrationView.running.length === 0
+          {loading ? <div className="empty-state" role="status">Loading workflows…</div> : filteredOrchestrationView.running.length === 0
             && filteredOrchestrationView.enabled.length === 0
             && filteredOrchestrationView.disabled.length === 0 ? (
-            <div className="empty-state">
-              <div className="empty-icon"><Icons.Activity /></div>
+            <div className="empty-state workspace-empty">
+              <img src="/icons/orchestra.svg?v=handoff" alt="" width="52" height="52" />
               <div className="empty-title">
-                {hasActiveOrchestrationFilters ? 'No Matching Orchestrations' : 'No Orchestrations'}
+                {!onlineStatus.isServerReachable ? 'Workspace unavailable' : onlyRunningFilter ? 'Nothing running.' : hasActiveOrchestrationFilters ? 'No matching workflows' : 'A clean slate.'}
               </div>
               <div className="empty-text">
-                {hasActiveOrchestrationFilters
-                  ? 'No orchestrations match the current search or filters.'
-                  : 'Try a demo, create a workflow with an assistant, or import your own.'}
+                {!onlineStatus.isServerReachable ? 'Reconnect to the host to load your workflows.' : onlyRunningFilter ? 'Enjoy the quiet. Pick a workflow when you’re ready.' : hasActiveOrchestrationFilters
+                  ? 'Try another search or clear your filters.'
+                  : 'Run the demo or import your first workflow.'}
               </div>
-              {!hasActiveOrchestrationFilters && <div style={{ display: 'flex', gap: 10, marginTop: 16 }}>
+              {!hasActiveOrchestrationFilters && onlineStatus.isServerReachable && <div style={{ display: 'flex', gap: 10, marginTop: 16 }}>
                 <button className="btn btn-primary" onClick={() => setWorkspaceTab('welcome')}>Get started</button>
                 <button className="btn" onClick={() => setAddModal({ open: true })}>Import workflow</button>
               </div>}
@@ -2398,7 +2385,7 @@ function App(): React.JSX.Element {
                     setActiveStatusFilter('all');
                   }}
                 >
-                  Clear filters
+                  {onlyRunningFilter ? 'Show all workflows' : 'Clear filters'}
                 </button>
               )}
             </div>
@@ -2409,9 +2396,9 @@ function App(): React.JSX.Element {
                 <div>
                   <div className="cards-section-header">
                     <span className="cards-section-dot cards-section-dot-running"></span>
-                    Running ({filteredOrchestrationView.running.length})
+                    <h2>Running</h2><span className="section-count">{filteredOrchestrationView.running.length}</span>
                   </div>
-                  <div className="cards-grid">
+                  <div className="cards-grid running-grid">
                     {filteredOrchestrationView.running.map(exec => (
                       <ActiveOrchestrationCard
                         key={exec.executionId || exec.orchestrationId}
@@ -2445,14 +2432,14 @@ function App(): React.JSX.Element {
                 <div>
                   <div className="cards-section-header">
                     <span className="cards-section-dot cards-section-dot-pending"></span>
-                    Enabled ({filteredOrchestrationView.enabled.length})
+                    <h2>Enabled</h2><span className="section-count">{filteredOrchestrationView.enabled.length}</span>
                   </div>
                   <div className="cards-grid">
                     {filteredOrchestrationView.enabled.map(exec => (
                       <ActiveOrchestrationCard
                         key={exec.orchestrationId}
                         execution={exec}
-                        type="pending"
+                        type={exec.triggeredBy?.toLowerCase() === 'manual' ? 'manual' : 'pending'}
                         orchestrations={orchestrations}
                         profiles={profiles}
                         onView={(_execution, orch) => {
@@ -2479,7 +2466,7 @@ function App(): React.JSX.Element {
                 <div>
                   <div className="cards-section-header">
                     <span className="cards-section-dot cards-section-dot-disabled"></span>
-                    Disabled ({filteredOrchestrationView.disabled.length})
+                    <h2>Disabled</h2><span className="section-count">{filteredOrchestrationView.disabled.length}</span>
                   </div>
                   <div className="cards-grid">
                     {filteredOrchestrationView.disabled.map(exec => (

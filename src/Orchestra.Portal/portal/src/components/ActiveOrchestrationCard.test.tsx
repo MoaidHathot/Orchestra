@@ -195,10 +195,10 @@ describe('ActiveOrchestrationCard – Status display', () => {
     expect(screen.getByText('Running')).toBeInTheDocument();
   });
 
-  it('shows Pending status for pending type', () => {
+  it('labels an enabled definition without implying that a run is queued', () => {
     renderCard({ type: 'pending' });
 
-    expect(screen.getByText('Pending')).toBeInTheDocument();
+    expect(screen.getByText('Enabled')).toBeInTheDocument();
   });
 
   it('shows Cancelling status when status is Cancelling', () => {
@@ -257,11 +257,7 @@ describe('ActiveOrchestrationCard – Interactions', () => {
     expect(onCancel).toHaveBeenCalledWith('exec-123');
   });
 
-  it('calls onRun when the hover Run chip is clicked on a pending card', () => {
-    // The visible "Run" verb is now an icon-only chip overlaid in the
-    // bottom-right corner of the card (hidden at rest via CSS, revealed on
-    // hover/focus). We assert the DOM presence + click semantics; the CSS
-    // hover-reveal is verified visually and isn't testable in jsdom.
+  it('calls onRun when Run is clicked on an enabled definition', () => {
     const onRun = vi.fn();
     const orch: Orchestration = { id: 'orch-1', name: 'Test' };
 
@@ -297,10 +293,8 @@ describe('ActiveOrchestrationCard – Progress bar', () => {
     expect(screen.getByText('2/5 steps')).toBeInTheDocument();
   });
 
-  it('shows current step name as a tooltip on the progress bar', () => {
-    // We moved the current-step name out of a separate subtitle row into the bar's
-    // `title=` so cards stay short while still being inspectable on hover.
-    const { container } = renderCard({
+  it('shows the current step alongside accessible progress', () => {
+    renderCard({
       type: 'running',
       execution: {
         executionId: 'exec-1',
@@ -312,11 +306,9 @@ describe('ActiveOrchestrationCard – Progress bar', () => {
       },
     });
 
-    // The step name must NOT appear as standalone visible text on the card.
-    expect(screen.queryByText('analyze-data')).not.toBeInTheDocument();
-    // It is reachable via the progress bar's tooltip.
-    const tooltipHost = container.querySelector('[title="Current step: analyze-data"]');
-    expect(tooltipHost).not.toBeNull();
+    expect(screen.getByText('Current step: analyze-data')).toBeVisible();
+    expect(screen.getByRole('progressbar', { name: 'Run progress' })).toHaveValue(2);
+    expect(screen.getByRole('progressbar', { name: 'Run progress' })).toHaveAttribute('max', '5');
   });
 });
 
@@ -333,9 +325,7 @@ describe('ActiveOrchestrationCard – Manual type', () => {
     expect(screen.getByText('Manual (no trigger)')).toBeInTheDocument();
   });
 
-  it('exposes Run via the hover chip for manual cards', () => {
-    // Manual cards (no trigger) still allow ad-hoc runs. The Run affordance
-    // is the same hover chip used on triggered definition cards.
+  it('exposes Run for manual workflows', () => {
     const onRun = vi.fn();
     const orchestrations: Orchestration[] = [
       { id: 'orch-1', name: 'Test' },
@@ -344,10 +334,11 @@ describe('ActiveOrchestrationCard – Manual type', () => {
     expect(container.querySelector('.orch-card-run-chip')).not.toBeNull();
   });
 
-  it('renders with reduced opacity for disabled cards', () => {
-    const { container } = renderCard({ type: 'disabled' });
-    const card = container.querySelector('.orch-card');
-    expect(card).toHaveStyle({ opacity: '0.6' });
+  it('lets an operator open a disabled workflow from its named button', () => {
+    const onView = vi.fn();
+    renderCard({ type: 'disabled', onView });
+    fireEvent.click(screen.getByRole('button', { name: 'Open Test Orchestration' }));
+    expect(onView).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -946,7 +937,7 @@ describe('ActiveOrchestrationCard – Single-line header with status chip', () =
     // the right colour ends up applied at runtime.
     const cases: { type: 'running' | 'pending' | 'manual' | 'disabled'; text: string; stateClass: string }[] = [
       { type: 'running', text: 'Running', stateClass: 'running' },
-      { type: 'pending', text: 'Pending', stateClass: 'pending' },
+      { type: 'pending', text: 'Enabled', stateClass: 'pending' },
       { type: 'manual', text: 'Manual', stateClass: 'manual' },
       { type: 'disabled', text: 'Disabled', stateClass: 'disabled' },
     ];
@@ -1222,32 +1213,10 @@ describe('ActiveOrchestrationCard – Kebab menu interactions', () => {
 // ── Action button polish (compact size + bottom-pinned) ──────────────────────
 
 describe('ActiveOrchestrationCard – Action button polish', () => {
-  it('renders the Run chip outside .card-actions (icon-only, hover-revealed)', () => {
-    // The Run verb is no longer a button inside .card-actions — it's a small
-    // icon-only chip absolutely positioned at the bottom-right of the card,
-    // hidden at rest via CSS and revealed on hover/focus. This test asserts
-    // the DOM structure: the chip is a sibling of .card-body (not a child),
-    // and .card-actions is not rendered on the (non-running) card.
+  it('offers a labeled Run action without opening a menu', () => {
     const orch: Orchestration = { id: 'orch-1', name: 'Test' };
-    const { container } = renderCard({
-      type: 'pending',
-      onRun: () => {},
-      orchestrations: [orch],
-    });
-
-    // No bottom action row at all on non-running cards.
-    expect(container.querySelector('.card-actions')).toBeNull();
-
-    // Run chip is present, has Play-icon child, no visible text label
-    // (icon-only design with tooltip via title=).
-    const chip = container.querySelector('.orch-card-run-chip') as HTMLElement | null;
-    expect(chip).not.toBeNull();
-    // Chip is a direct child of .orch-card (sibling of .card-body), so the
-    // absolute positioning anchors to the card frame.
-    expect(chip!.parentElement?.classList.contains('orch-card')).toBe(true);
-    // Tooltip carries the Run verb + orchestration name.
-    expect(chip!.getAttribute('title')).toContain('Run');
-    expect(chip!.getAttribute('aria-label')).toContain('Run');
+    renderCard({ type: 'pending', onRun: () => {}, orchestrations: [orch] });
+    expect(screen.getByRole('button', { name: 'Run Test Orchestration' })).toHaveTextContent('Run');
   });
 
   it('renders the Cancel button with the compact .btn-card-action class on running cards', () => {
@@ -1328,17 +1297,14 @@ describe('ActiveOrchestrationCard – Resources row badge alignment', () => {
   });
 });
 
-// ── Hybrid Run affordance: hover chip + kebab fallback ───────────────────────
+// ── Run action and its menu shortcut ────────────────────────────────────────
 
-describe('ActiveOrchestrationCard – Hover Run chip', () => {
+describe('ActiveOrchestrationCard – Run button', () => {
   function makeOrch(): Orchestration {
     return { id: 'orch-1', name: 'Test' };
   }
 
   it('renders the Run chip on non-running cards with an onRun callback', () => {
-    // Chip is unconditionally in the DOM when the card is non-running and has
-    // an onRun callback. CSS controls its visibility (hidden at rest, revealed
-    // on hover/focus); jsdom can't simulate hover so we assert presence only.
     const { container } = renderCard({
       type: 'pending',
       onRun: () => {},
@@ -1427,9 +1393,7 @@ describe('ActiveOrchestrationCard – Hover Run chip', () => {
 
 describe('ActiveOrchestrationCard – Kebab Run fallback', () => {
   it('exposes "Run" as the first item in the kebab menu on non-running cards', () => {
-    // The kebab carries Run as the touch/keyboard-accessible fallback when
-    // the hover-revealed chip isn't reachable. Run is the FIRST item because
-    // it's the most primary verb on a definition card (above Copy webhook URL).
+    // Keep the familiar shortcut first, ahead of the webhook-specific action.
     const onRun = vi.fn();
     const { container } = renderCard({
       type: 'pending',
@@ -1462,7 +1426,7 @@ describe('ActiveOrchestrationCard – Kebab Run fallback', () => {
     });
 
     fireEvent.click(container.querySelector('.card-kebab-button') as HTMLElement);
-    fireEvent.click(screen.getByText('Run'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Run' }));
 
     expect(onRun).toHaveBeenCalledTimes(1);
     expect(onRun).toHaveBeenCalledWith(expect.objectContaining({ id: 'orch-1' }));

@@ -129,7 +129,7 @@ public class OnboardingUiTests
 			(await page.GetByRole(AriaRole.Dialog, new() { Name = "Orchestra workspace" }).CountAsync()).Should().Be(0);
 			File.Exists(Path.Combine(library, "smoke-test.yaml")).Should().BeFalse();
 			(await File.ReadAllTextAsync(Path.Combine(library, "existing.yaml"))).Should().Be(definition);
-			await page.GetByRole(AriaRole.Button, new() { Name = "Visual Builder", Exact = true }).ClickAsync();
+			await page.GetByRole(AriaRole.Button, new() { Name = "Visual builder", Exact = true }).ClickAsync();
 			await page.GetByRole(AriaRole.Note).GetByText("Visual Builder — Preview.", new() { Exact = true }).WaitForAsync();
 			var builder = page.GetByRole(AriaRole.Dialog, new() { Name = "Visual Orchestration Builder" });
 			await builder.GetByLabel("Orchestration name").FillAsync("browser-decision");
@@ -143,7 +143,7 @@ public class OnboardingUiTests
 			decision.Questions.Single().Should().BeOfType<BooleanQuestion>();
 			await page.GetByRole(AriaRole.Button, new() { Name = "Get started", Exact = true }).First.ClickAsync();
 			await page.GetByRole(AriaRole.Button, new() { Name = "Import a workflow", Exact = true }).ClickAsync();
-			var import = page.GetByRole(AriaRole.Dialog, new() { Name = "Orchestrations", Exact = true });
+			var import = page.GetByRole(AriaRole.Dialog, new() { Name = "Add workflows", Exact = true });
 			await import.GetByLabel("Folder Path", new() { Exact = true }).FillAsync(library);
 			await import.GetByRole(AriaRole.Button, new() { Name = "Scan", Exact = true }).ClickAsync();
 			await import.GetByRole(AriaRole.Checkbox, new() { Name = "existing.yaml existing-workflow", Exact = true }).ClickAsync();

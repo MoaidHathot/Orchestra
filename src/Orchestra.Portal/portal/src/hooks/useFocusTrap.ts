@@ -84,7 +84,7 @@ export function useFocusTrap<T extends HTMLElement>(
   return containerRef as React.RefObject<T>;
 }
 
-function getFocusableElements(container: HTMLElement): HTMLElement[] {
+export function getFocusableElements(container: HTMLElement): HTMLElement[] {
   const selector = [
     'a[href]',
     'button:not([disabled])',

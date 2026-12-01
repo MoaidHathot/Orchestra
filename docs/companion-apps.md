@@ -76,7 +76,7 @@ and a child that opens its own browser must be configured using that child's own
 
 ## Window and host options
 
-On the Dashboard, the version beside **Orchestra Portal** is the version reported by the running host. It is also shown in **Host → Health**.
+On the Dashboard, the version beside **Orchestra** is the version reported by the running host. It is also shown in **Host → Health**.
 
 `orchestra open` uses a desktop window and focuses it on repeat launches for the same Portal.
 On Windows it uses .NET 10 Windows Desktop and the Edge WebView2 Runtime; macOS uses the system

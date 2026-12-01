@@ -16,6 +16,13 @@ page.on('console', m => { if (m.type() === 'error') diagnostics.push(m.text()); 
 try {
   await tab.waitFor({ timeout: 10000 });
   if (mode === 'select') {
+    const { version } = await (await page.request.get(portal + '/api/status')).json();
+    const wordmark = page.getByRole('navigation', { name: 'Workspace navigation' });
+    await wordmark.getByText('v' + version, { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Open host panel' }).click();
+    const host = page.getByRole('dialog', { name: 'Host', exact: true });
+    await host.getByTestId('health-summary').getByText('v' + version, { exact: false }).waitFor();
+    await host.getByRole('button', { name: 'Close', exact: true }).click();
     await page.getByRole('button', { name: /Authentication inbox/ }).click();
     const inbox = page.getByRole('dialog', { name: 'Authentication inbox' });
     await inbox.getByText('No pending requests.').waitFor({ timeout: 8000 });

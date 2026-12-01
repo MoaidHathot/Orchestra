@@ -115,14 +115,14 @@ export default function StatusBar({ status, onlineStatus, onOpenHost }: Props): 
 
       {/* Stats */}
       <div className="status-bar-item">
-        <span>{status.orchestrationCount} orchestrations</span>
+        <span>{status.orchestrationCount} {status.orchestrationCount === 1 ? 'workflow' : 'workflows'}</span>
       </div>
       <div className="status-bar-item">
         <span>{status.activeTriggers} active triggers</span>
       </div>
       {status.runningExecutions > 0 && (
         <div className="status-bar-item">
-          <span className="status-indicator running" style={{ background: 'var(--warning)' }} />
+          <span className="status-indicator running" style={{ background: 'var(--accent)' }} />
           <span>{status.runningExecutions} running</span>
         </div>
       )}

@@ -1,4 +1,5 @@
 using FluentAssertions;
+using Microsoft.Playwright;
 using Xunit;
 
 namespace Orchestra.Portal.E2E;
@@ -25,24 +26,12 @@ public class HistoryFilterUiTests : PlaywrightTestBase
 		// Arrange + Act
 		await NavigateToPortalAsync();
 
-		// The collapsed sidebar may hide the section behind a toggle. Make sure the
-		// "Recent Executions" section is expanded by clicking its header if needed.
-		var historyHeader = Page.Locator(".history-header").First;
-		var historyHeaderCount = await historyHeader.CountAsync();
-		historyHeaderCount.Should().BeGreaterThan(0,
-			"the Recent Executions panel header is required to host the filter trigger");
-
-		// If collapsed, expand so the filter trigger button is interactable.
-		var collapsedSection = Page.Locator(".history-section.collapsed").First;
-		if (await collapsedSection.CountAsync() > 0)
-		{
-			await historyHeader.ClickAsync();
-		}
-
-		// Assert: the new filter trigger button replaces the legacy single-button filter
-		var filterTrigger = Page.Locator("button[aria-label='History filters']").First;
-		(await filterTrigger.CountAsync()).Should().Be(1,
-			"the HistoryFilterSelector trigger button must be rendered exactly once");
+		var sidebar = Page.GetByRole(AriaRole.Navigation, new() { Name = "Workspace navigation" });
+		var section = sidebar.GetByRole(AriaRole.Button, new() { Name = "Recent runs" });
+		var filter = sidebar.GetByRole(AriaRole.Button, new() { Name = "History filters" });
+		await section.PressAsync("Enter");
+		(await filter.GetAttributeAsync("aria-expanded")).Should().Be("false", "expanding the list must not open the adjacent filter");
+		(await filter.IsVisibleAsync()).Should().BeTrue();
 	}
 
 	[Fact]
@@ -51,14 +40,7 @@ public class HistoryFilterUiTests : PlaywrightTestBase
 		// Arrange
 		await NavigateToPortalAsync();
 
-		// Expand the section if collapsed
-		var collapsedSection = Page.Locator(".history-section.collapsed").First;
-		if (await collapsedSection.CountAsync() > 0)
-		{
-			await Page.Locator(".history-header").First.ClickAsync();
-		}
-
-		var filterTrigger = Page.Locator("button[aria-label='History filters']").First;
+		var filterTrigger = Page.GetByRole(AriaRole.Button, new() { Name = "History filters", Exact = true });
 		await filterTrigger.WaitForAsync(new() { Timeout = 5000 });
 
 		// Act: open
@@ -92,13 +74,7 @@ public class HistoryFilterUiTests : PlaywrightTestBase
 		// Arrange
 		await NavigateToPortalAsync();
 
-		var collapsedSection = Page.Locator(".history-section.collapsed").First;
-		if (await collapsedSection.CountAsync() > 0)
-		{
-			await Page.Locator(".history-header").First.ClickAsync();
-		}
-
-		var filterTrigger = Page.Locator("button[aria-label='History filters']").First;
+		var filterTrigger = Page.GetByRole(AriaRole.Button, new() { Name = "History filters", Exact = true });
 		await filterTrigger.WaitForAsync(new() { Timeout = 5000 });
 		await filterTrigger.ClickAsync();
 
