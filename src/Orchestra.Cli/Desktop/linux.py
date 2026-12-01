@@ -46,9 +46,9 @@ def main(url, storage, icon):
             detail = ('Stopping Orchestra interrupts active workflows, shuts down its managed services, and disconnects other windows. '
                       'Running workflows: ' + status + '.') if status != 'unavailable' else 'This window cannot stop the original Portal.'
             dialog.format_secondary_text('Disconnect leaves Orchestra and its services running.\n\n' + detail)
-            dialog.add_button('Disconnect', 1)
-            dialog.add_button('Stop Orchestra and close', 2).set_sensitive(status != 'unavailable')
-            dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
+            dialog.add_button('_Disconnect', 1)
+            dialog.add_button('_Stop Orchestra and close', 2).set_sensitive(status != 'unavailable')
+            dialog.add_button('_Cancel', Gtk.ResponseType.CANCEL)
             dialog.set_default_response(1)
             answer = dialog.run()
             dialog.destroy()

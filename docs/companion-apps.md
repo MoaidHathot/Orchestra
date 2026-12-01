@@ -18,9 +18,20 @@ configuration file (if present) and working directory. To target a particular co
 another destination, pass `--shortcut-dir <directory>`. Remove the old shortcut to replace it.
 
 Clicking the launcher starts the same Portal and managed services as `orchestra portal`, or
-reconnects to the Portal that already owns this configuration. Closing the window leaves
-workflows and services running. Use `orchestra open --stop` to shut down the launcher-owned
-host and its services gracefully. A foreground `orchestra portal` is stopped in its own terminal.
+reconnects to the Portal that already owns this configuration. Clicking the desktop window’s **×** asks what to do:
+
+| Choice | Result |
+|---|---|
+| **Disconnect** (default) | Close only this window. Workflows, the Portal, and its managed services keep running. Open Orchestra again to reconnect. |
+| **Stop Orchestra and close** | Gracefully shut down the connected Portal and its managed services, then close the window. This also works when someone started `orchestra portal` in another terminal under your account. Other clients lose their connection. |
+| **Cancel** | Keep the same window and tab open. |
+
+The dialog shows the current number of running workflows; stopping the host can interrupt them.
+Desktop shutdown uses the local, current-user control channel and identifies the **specific host instance**.
+If the host has exited, restarted, or predates 0.17.0, you can still disconnect, but the window cannot
+stop a different or unidentified host. When upgrading, restart an older background Portal with
+`orchestra open --stop` followed by `orchestra open`, or stop an older foreground Portal with **Ctrl+C** first.
+On the command line, `open --stop` retains its existing **background-only** behavior.
 
 ## Put ActionView (or another dashboard) in a tab
 
@@ -59,10 +70,14 @@ and a child that opens its own browser must be configured using that child's own
 
 ## Window and host options
 
-The launcher prefers an installed Edge/Chrome/Chromium app-mode window. `--browser` uses your
-default browser. For terminals or automation, `--print-url` starts/reconnects without opening a
-window. Repeated launches reuse the **host**; the browser controls whether to focus or open a
-window. You can also install the Portal from a supporting browser for standalone display. A
+`orchestra open` uses a desktop window and focuses it on repeat launches for the same Portal.
+On Windows it uses .NET 10 Windows Desktop and the Edge WebView2 Runtime; macOS uses the system
+AppKit/WebKit; Linux uses GTK 3 and WebKitGTK 4.1 via Python 3 (on Debian/Ubuntu: `python3-gi`,
+`gir1.2-gtk-3.0`, `gir1.2-webkit2-4.1`). The desktop WebView has its own browsing data, separate
+from an existing browser profile. If the desktop runtime is unavailable, the launcher reports the
+Portal URL. `--browser` opens your default browser; `--print-url` starts/reconnects without opening
+a window. Closing a normal browser tab or browser-installed PWA just disconnects: browsers own
+their close button and do not show the desktop prompt. A
 browser-installed PWA icon opens the site but cannot cold-start .NET; use the **launcher
 shortcut** for that. The service worker provides an offline recovery page without caching API
 responses, credentials, or workflow data.

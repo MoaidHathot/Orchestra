@@ -30,7 +30,7 @@ function command(line) {
 }
 ObjC.registerSubclass({ name: 'OrchestraWindowDelegate', protocols: ['NSWindowDelegate', 'NSApplicationDelegate', 'WKUIDelegate'], methods: {
   'windowShouldClose:': { types: ['bool', ['id']], implementation: function () { if (!exiting) requestClose(); return exiting; } },
-  'applicationShouldTerminate:': { types: ['NSUInteger', ['id']], implementation: function () { if (!exiting) requestClose(); return exiting ? 1 : 0; } },
+  'applicationShouldTerminate:': { types: ['unsigned long', ['id']], implementation: function () { if (!exiting) requestClose(); return exiting ? 1 : 0; } },
   'webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:': { types: ['id', ['id','id','id','id']], implementation: function (_, config, action) {
     const url = action.request.URL;
     if (action.navigationType === $.WKNavigationTypeLinkActivated && ['http','https'].includes(ObjC.unwrap(url.scheme))) $.NSWorkspace.sharedWorkspace.openURL(url);

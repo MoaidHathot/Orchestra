@@ -3,7 +3,8 @@ param(
   [Parameter(Mandatory)][string]$Source,
   [string]$EvidenceDirectory = (Join-Path $PSScriptRoot '../artifacts/onboarding/package-verification'),
   [string]$ActionViewDll,
-  [string]$PlaywrightModule
+  [string]$PlaywrightModule,
+  [switch]$VerifyDesktopWindow
 )
 
 $ErrorActionPreference = 'Stop'
@@ -111,6 +112,9 @@ try {
   $tool = Join-Path $tools $(if ($IsWindows) { 'orchestra.exe' } else { 'orchestra' })
   $reported = (Invoke-Checked $tool @('--version') 'version').Trim()
   $payload = Join-Path $tools ".store/orchestra/$Version/orchestra/$Version/tools/net10.0/any"
+  foreach ($asset in @('windows/Orchestra.Desktop.Windows.dll', 'windows/Orchestra.Desktop.Windows.runtimeconfig.json', 'windows/Microsoft.Web.WebView2.WinForms.dll', 'windows/runtimes/win-x64/native/WebView2Loader.dll', 'windows/runtimes/win-arm64/native/WebView2Loader.dll', 'linux.py', 'mac.js')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $payload "desktop/$asset"))) { throw "Package is missing desktop/$asset" }
+  }
   foreach ($file in @('wwwroot/index.html', 'wwwroot/manifest.webmanifest', 'wwwroot/sw.js', 'wwwroot/icons/orchestra-192.png', 'wwwroot/icons/orchestra-512.png', 'wwwroot/icons/orchestra.ico', 'wwwroot/icons/orchestra.icns', 'schemas/orchestration.schema.json', 'templates/smoke-test.yaml', 'skills/orchestration-authoring/SKILL.md', 'builtins/create-orchestration.json', 'builtins/configure-orchestra.json')) {
     if (-not (Test-Path -LiteralPath (Join-Path $payload $file))) { throw "Package is missing $file" }
   }
@@ -158,7 +162,14 @@ try {
   if ($ActionViewDll -or $PlaywrightModule) { $launcherArgs += $(if ($ActionViewDll) { [IO.Path]::GetFullPath($ActionViewDll) } else { '' }) }
   if ($PlaywrightModule) { $launcherArgs += [IO.Path]::GetFullPath($PlaywrightModule) }
   $launcher = (Invoke-Checked 'node' $launcherArgs 'launcher') | ConvertFrom-Json
+  if ($VerifyDesktopWindow) {
+    if (-not $IsWindows) { throw 'The Windows title-bar fixture requires Windows.' }
+    $desktopArgs = @('-u', (Join-Path $PSScriptRoot 'verify-desktop-close.py'), $tool)
+    if ($ActionViewDll -and $PlaywrightModule) { $desktopArgs += @('--actionview', $ActionViewDll, '--playwright', $PlaywrightModule) }
+    Invoke-Checked 'python' $desktopArgs 'desktop-close' | Out-Null
+  }
   $result = @{ packageVersion = $Version; assemblyVersion = $reported; assemblies = $hashes; freshProfile = $true; demo = $true; bundledAssets = $true; durableWorkflow = $true; settingsRestart = $true; assistantRefresh = $true; history = $true; launcher = $launcher }
+  if ($VerifyDesktopWindow) { $result.desktopClose = @{ foreground = $true; background = $true; cancel = $true; disconnect = $true; gracefulStop = $true; actionViewInWebView2 = [bool]($ActionViewDll -and $PlaywrightModule) } }
   $json = $result | ConvertTo-Json -Depth 8
   [IO.File]::WriteAllText((Join-Path $evidence 'verification.json'), $json.ReplaceLineEndings("`n") + "`n")
   $json

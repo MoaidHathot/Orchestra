@@ -132,7 +132,7 @@ jobs:
         run: |
           dotnet pack src/Orchestra.Cli/Orchestra.Cli.csproj --no-build --no-restore --configuration Release -p:PackageVersion=0.0.0-ci.verify -o artifacts/package-smoke
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./scripts/verify-portal-package.ps1 -Version 0.0.0-ci.verify -Source artifacts/package-smoke -EvidenceDirectory artifacts/package-smoke/evidence
+          ./scripts/verify-portal-package.ps1 -Version 0.0.0-ci.verify -Source artifacts/package-smoke -EvidenceDirectory artifacts/package-smoke/evidence -VerifyDesktopWindow:$IsWindows
 
       - name: Upload package verification
         if: always()
@@ -177,6 +177,17 @@ jobs:
 
       - name: Install Playwright browsers
         run: pwsh tests/Orchestra.Portal.E2E/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium
+
+      - name: Test GTK desktop close choices
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 xvfb xauth xdotool openbox
+          xvfb-run -a bash -c 'openbox & ORCHESTRA_TEST_XVFB=1 /usr/bin/python3 scripts/verify-unix-window.py'
+
+      - name: Test AppKit desktop window
+        if: runner.os == 'macOS'
+        run: python3 scripts/verify-unix-window.py
 
       - name: Run E2E
         run: >
