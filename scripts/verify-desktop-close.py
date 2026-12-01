@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -62,15 +63,18 @@ def choose(window, action, original_host=True):
     names = [name for _, name, _ in contents]
     assert all(name in names for name in ('Disconnect', 'Stop Orchestra and close', 'Cancel')), names
     # TaskDialog text is a DirectUI accessibility element, not a window caption.
-    read_text = ("Add-Type -AssemblyName UIAutomationClient; $d=[Windows.Automation.AutomationElement]::FromHandle([IntPtr]" + str(dialog) + "); "
-                 "$d.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object {$_.Current.Name}")
-    text = subprocess.check_output(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', read_text], timeout=10)
-    assert (b'Running workflows: 0' if original_host else b'cannot stop the original Portal') in text, text
     stop_button = next(h for h, name, _ in contents if name == 'Stop Orchestra and close')
     assert bool(user32.IsWindowEnabled(wintypes.HWND(stop_button))) == original_host
-    button = next(h for h, name, _ in contents if name == action)
-    assert user32.PostMessageW(button, 0x00F5, 0, 0)  # BM_CLICK on the actual native button.
-    until(lambda: all(h != dialog for h, _, _ in windows()), 'close dialog dismissed')
+    read_text = ("Add-Type -AssemblyName UIAutomationClient; $d=[Windows.Automation.AutomationElement]::FromHandle([IntPtr]" + str(dialog) + "); "
+                 "$d.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object {$_.Current.Name + '|' + $_.Current.AutomationId}")
+    text = subprocess.check_output(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', read_text], creationflags=subprocess.CREATE_NO_WINDOW, timeout=12)
+    assert (b'Running workflows: 0' if original_host else b'cannot stop the original Portal') in text, text
+    # TDM_CLICK_BUTTON is TaskDialog's documented button action. Unlike BM_CLICK it also
+    # works when another process has the foreground. Use the actual labeled button's ID.
+    match = re.search(rb'^' + re.escape(action.encode()) + rb'\|CommandButton_(\d+)\r?$', text, re.MULTILINE)
+    assert match, text
+    assert user32.PostMessageW(dialog, 0x0400 + 102, int(match[1]), 0)
+    until(lambda: not any(h == dialog and n == 'Close Orchestra' and p == pid for h, n, p in windows()), 'close dialog dismissed')
 
 
 def verify(tool, background, actionview=None, playwright=None):
