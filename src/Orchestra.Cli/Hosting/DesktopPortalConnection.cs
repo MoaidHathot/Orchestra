@@ -45,8 +45,10 @@ internal sealed class DesktopPortalConnection(PortalProfile profile, PortalInsta
 	{
 		var current = await profile.ContactAsync(false, token);
 		var alive = OriginalIsAlive();
-		if ((current != null && !Matches(current)) || (current == null && !alive) || (_peer != null && !alive))
+		if ((current != null && !Matches(current)) || (_peer != null && !alive))
 			return new(false, false, Changed);
+		if (current == null && !alive)
+			return new(false, false, "The Portal is not responding and this window cannot verify its process. You can disconnect and reopen Orchestra from your launcher.");
 		var legacy = original.InstanceId == Guid.Empty;
 		var stop = current != null && (!legacy || (original.Background && alive));
 		var force = OperatingSystem.IsWindows() && alive;

@@ -16,16 +16,16 @@ function command(line) {
     alert.addButtonWithTitle('OK'); alert.runModal; asking = false; return;
   }
   if (!line.startsWith('prompt ') || !asking) return;
-  const status = line.slice(7), alert = $.NSAlert.alloc.init;
+  const offer = JSON.parse(line.slice(7)), alert = $.NSAlert.alloc.init;
+  win.title = 'Orchestra';
   alert.messageText = 'Close this window?';
-  alert.informativeText = 'Disconnect leaves Orchestra and its services running.\n\n' + (status === 'unavailable' ?
-    'This window cannot stop the original Portal.' : 'Stopping Orchestra interrupts active workflows, shuts down its managed services, and disconnects other windows. Running workflows: ' + status + '.');
+  alert.informativeText = 'Disconnect closes only this window.\n\n' + offer.Detail;
   alert.addButtonWithTitle('Disconnect');
-  alert.addButtonWithTitle('Stop Orchestra and close').enabled = status !== 'unavailable';
+  alert.addButtonWithTitle('Stop Orchestra and close').enabled = offer.CanStop;
   alert.addButtonWithTitle('Cancel').keyEquivalent = '\u001b';
   const result = alert.runModal;
   if (result === $.NSAlertFirstButtonReturn) { send('disconnect'); finish(); }
-  else if (result === $.NSAlertSecondButtonReturn && status !== 'unavailable') { win.title = 'Stopping Orchestra…'; send('stop'); }
+  else if (result === $.NSAlertSecondButtonReturn && offer.CanStop) { win.title = 'Stopping Orchestra…'; send('stop'); }
   else { asking = false; send('cancel'); }
 }
 ObjC.registerSubclass({ name: 'OrchestraWindowDelegate', protocols: ['NSWindowDelegate', 'NSApplicationDelegate', 'WKUIDelegate'], methods: {

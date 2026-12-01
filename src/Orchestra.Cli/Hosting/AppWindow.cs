@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using Orchestra.Portal;
 
 namespace Orchestra.Cli.Hosting;
@@ -11,7 +12,8 @@ internal static class AppWindow
 {
 	internal const string ChildVerb = "__portal-window";
 	private const PipeOptions PipeFlags = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
-	private static string WindowKey(PortalInstanceInfo host) => host.InstanceId == Guid.Empty ? $"legacy-{host.Pid}" : host.InstanceId.ToString("N");
+	// An older controller cannot show the newer close choices. Do not silently focus its UI after an upgrade.
+	private static string WindowKey(PortalInstanceInfo host) => "close2-" + (host.InstanceId == Guid.Empty ? $"legacy-{host.Pid}" : host.InstanceId.ToString("N"));
 	private static string FocusPipe(PortalProfile profile, string key)
 	{
 		var hash = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(profile.DirectoryPath + key));
@@ -85,6 +87,7 @@ internal static class AppWindow
 				throw new InvalidOperationException("The Portal changed during launch. Reopen Orchestra.");
 			using var windowLock = profile.TryLock("window-" + key);
 			if (windowLock is null) return 0;
+			using var connection = await DesktopPortalConnection.AttachAsync(profile, host, default);
 			var start = Shell(profile, url);
 			using var shell = Process.Start(start) ?? throw new InvalidOperationException("Could not start the native window.");
 			// Bounded diagnostics; drain stderr even on systems whose WebKit emits runtime warnings.
@@ -93,7 +96,13 @@ internal static class AppWindow
 			shell.BeginErrorReadLine();
 			var input = TextWriter.Synchronized(shell.StandardInput); shell.StandardInput.AutoFlush = true;
 			using var end = new CancellationTokenSource(); Task? focus = null;
-			bool offeredStop = false;
+			DesktopCloseOptions? offer = null;
+			async Task ShowChoicesAsync(string? notice = null)
+			{
+				offer = await connection.OptionsAsync(end.Token);
+				if (notice != null) offer = offer with { Detail = notice + "\n\n" + offer.Detail };
+				await input.WriteLineAsync("prompt " + JsonSerializer.Serialize(offer));
+			}
 			try
 			{
 				if (await shell.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30)) != "ready")
@@ -104,25 +113,22 @@ internal static class AppWindow
 				focus = ServeFocusAsync(FocusPipe(profile, key), input, end.Token);
 				while (await shell.StandardOutput.ReadLineAsync() is { } message)
 				{
-					if (message == "close")
-					{
-						var info = await profile.ContactAsync(false, end.Token);
-						offeredStop = host.InstanceId != Guid.Empty && info?.InstanceId == host.InstanceId;
-						await input.WriteLineAsync("prompt " + (offeredStop ? info!.RunningExecutions?.ToString() ?? "unknown" : "unavailable"));
-					}
-					else if (message == "cancel") offeredStop = false;
+					if (message == "close") await ShowChoicesAsync();
+					else if (message == "cancel") offer = null;
 					else if (message == "disconnect") break;
-					else if (message == "stop" && offeredStop)
+					else if ((message == "stop" && offer?.CanStop == true) || (message == "force" && offer?.CanForce == true))
 					{
-						offeredStop = false;
+						var canForce = offer.CanForce; offer = null;
 						try
 						{
-							using var wait = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-							await profile.StopConnectedAsync(host.InstanceId, wait.Token);
+							using var wait = new CancellationTokenSource(canForce ? TimeSpan.FromSeconds(15) : TimeSpan.FromMinutes(3));
+							if (message == "force") await connection.ForceStopAsync(wait.Token);
+							else await connection.StopAsync(wait.Token);
 							await input.WriteLineAsync("closed");
 						}
-						catch (OperationCanceledException) { await input.WriteLineAsync("error Timed out waiting for shutdown. You can disconnect while shutdown finishes."); }
-						catch (InvalidOperationException ex) { await input.WriteLineAsync("error " + ex.Message); }
+						catch (OperationCanceledException) { await ShowChoicesAsync("Shutdown has not finished yet. Disconnect to let it continue, or choose another action."); }
+						catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException or UnauthorizedAccessException)
+						{ await ShowChoicesAsync("Could not confirm shutdown: " + ex.GetBaseException().Message); }
 					}
 				}
 			}

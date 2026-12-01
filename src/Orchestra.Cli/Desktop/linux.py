@@ -1,4 +1,5 @@
 """Orchestra's GTK desktop window. The private control stream is not exposed to WebKit."""
+import json
 import sys
 import threading
 from urllib.parse import urlsplit
@@ -39,15 +40,14 @@ def main(url, storage, icon):
         elif line == 'focus':
             window.present()
         elif line.startswith('prompt ') and state['asking']:
-            status = line[7:]
+            offer = json.loads(line[7:])
+            window.set_title('Orchestra')
             dialog = Gtk.MessageDialog(transient_for=window, modal=True, message_type=Gtk.MessageType.QUESTION,
                                        buttons=Gtk.ButtonsType.NONE, text='Close this window?')
             dialog.set_title('Close Orchestra')
-            detail = ('Stopping Orchestra interrupts active workflows, shuts down its managed services, and disconnects other windows. '
-                      'Running workflows: ' + status + '.') if status != 'unavailable' else 'This window cannot stop the original Portal.'
-            dialog.format_secondary_text('Disconnect leaves Orchestra and its services running.\n\n' + detail)
+            dialog.format_secondary_text('Disconnect closes only this window.\n\n' + offer['Detail'])
             dialog.add_button('_Disconnect', 1)
-            dialog.add_button('_Stop Orchestra and close', 2).set_sensitive(status != 'unavailable')
+            dialog.add_button('_Stop Orchestra and close', 2).set_sensitive(offer['CanStop'])
             dialog.add_button('_Cancel', Gtk.ResponseType.CANCEL)
             dialog.set_default_response(1)
             answer = dialog.run()
@@ -55,7 +55,7 @@ def main(url, storage, icon):
             if answer == 1:
                 print('disconnect', flush=True)
                 window.destroy()
-            elif answer == 2 and status != 'unavailable':
+            elif answer == 2 and offer['CanStop']:
                 window.set_title('Stopping Orchestra…')
                 print('stop', flush=True)
             else:

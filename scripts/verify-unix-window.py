@@ -46,7 +46,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Page) as server, tempfile
                 assert os.environ.get('ORCHESTRA_TEST_XVFB') == '1'
                 for key, result in [('Escape', 'cancel'), ('alt+s', 'stop')]:
                     window = xdo('search', '--sync', '--onlyvisible', '--name', '^Orchestra$').splitlines()[0]
-                    xdo('windowactivate', '--sync', window, 'key', 'alt+F4'); expect('close'); send('prompt 2')
+                    xdo('windowactivate', '--sync', window, 'key', 'alt+F4'); expect('close'); send('prompt {"CanStop":true,"CanForce":false,"Detail":"Running workflows: 2."}')
                     dialog = xdo('search', '--sync', '--onlyvisible', '--name', '^Close Orchestra$').splitlines()[0]
                     xdo('windowactivate', '--sync', dialog, 'key', key); expect(result)
             send('closed'); assert p.wait(timeout=12) == 0

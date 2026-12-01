@@ -54,30 +54,81 @@ def until(check, description, timeout=18):
     raise AssertionError('Timed out: ' + description)
 
 
-def choose(window, action, original_host=True):
+def verify_frame(hwnd):
+    # Read the policy from the real top-level HWND. DWM may render square corners while snapped/maximized.
+    if sys.getwindowsversion().build < 22000: return
+    class Contrast(ctypes.Structure):
+        _fields_ = [('size', wintypes.UINT), ('flags', wintypes.DWORD), ('scheme', wintypes.LPWSTR)]
+    contrast = Contrast(); contrast.size = ctypes.sizeof(contrast)
+    assert user32.SystemParametersInfoW(0x0042, contrast.size, ctypes.byref(contrast), 0)
+    def attribute(index):
+        value = wintypes.DWORD()
+        assert ctypes.windll.dwmapi.DwmGetWindowAttribute(wintypes.HWND(hwnd), index, ctypes.byref(value), ctypes.sizeof(value)) == 0
+        return value.value
+    if not contrast.flags & 1:
+        assert attribute(33) == 2, 'round-corner preference'
+        assert attribute(20) != 0, 'dark non-client frame'
+        # Caption/border colors are SET-only DWM attributes. Verify the actual rendered
+        # caption of our isolated window, not a desktop screenshot or a requested color.
+        gdi = ctypes.windll.gdi32
+        gdi.CreateCompatibleDC.restype = gdi.CreateCompatibleBitmap.restype = gdi.SelectObject.restype = user32.GetWindowDC.restype = wintypes.HANDLE
+        rect = wintypes.RECT(); h = wintypes.HWND(hwnd); assert user32.GetWindowRect(h, ctypes.byref(rect))
+        width, height = rect.right - rect.left, rect.bottom - rect.top
+        dc = wintypes.HANDLE(user32.GetWindowDC(h)); mem = wintypes.HANDLE(gdi.CreateCompatibleDC(dc))
+        bmp = wintypes.HANDLE(gdi.CreateCompatibleBitmap(dc, width, height)); old = wintypes.HANDLE(gdi.SelectObject(mem, bmp))
+        try:
+            assert user32.PrintWindow(h, mem, 2)
+            assert any(gdi.GetPixel(mem, width//2, y) == 0x221b16 for y in range(8, 25, 2)), 'rendered caption should match the Portal tab bar'
+        finally:
+            gdi.SelectObject(mem, old); gdi.DeleteObject(bmp); gdi.DeleteDC(mem); user32.ReleaseDC(h, dc)
+    else:
+        assert attribute(20) == 0 and attribute(33) == 0, 'let Windows draw its high-contrast frame'
+    # Keep the system's resizable frame and minimize/maximize buttons.
+    style = user32.GetWindowLongW(wintypes.HWND(hwnd), -16)
+    assert style & 0x00070000 == 0x00070000
+
+
+def dialog_text(dialog):
+    read_text = ("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Add-Type -AssemblyName UIAutomationClient; $d=[Windows.Automation.AutomationElement]::FromHandle([IntPtr]" + str(dialog) + "); "
+                 "$d.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object {$_.Current.Name + '|' + $_.Current.AutomationId}")
+    return subprocess.check_output(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', read_text], creationflags=subprocess.CREATE_NO_WINDOW, timeout=12)
+
+
+def press(dialog, text, action):
+    match = re.search(rb'^' + re.escape(action.encode()) + rb'\|CommandButton_(\d+)\r?$', text, re.MULTILINE)
+    assert match, text
+    assert user32.PostMessageW(dialog, 0x0400 + 102, int(match[1]), 0)  # TDM_CLICK_BUTTON
+
+
+def choose(window, action, original_host=True, legacy=False, background=True, confirm=None):
     hwnd, _, pid = window
-    # SC_CLOSE is the system command used by the title bar and Alt+F4.
-    assert user32.PostMessageW(hwnd, 0x0112, 0xF060, 0)
-    dialog = until(lambda: next((h for h, s, p in windows() if s == 'Close Orchestra' and p == pid), None), 'native close dialog')
+    assert user32.PostMessageW(hwnd, 0x0112, 0xF060, 0)  # SC_CLOSE, same as the title bar and Alt+F4.
+    def find(title): return next((h for h, s, p in windows() if s == title and p == pid), None)
+    dialog = until(lambda: find('Close Orchestra'), 'native close dialog')
     contents = windows(dialog)
     names = [name for _, name, _ in contents]
     assert all(name in names for name in ('Disconnect', 'Stop Orchestra and close', 'Cancel')), names
-    # TaskDialog text is a DirectUI accessibility element, not a window caption.
+    assert ('Force stop…' in names) == original_host, names
     stop_button = next(h for h, name, _ in contents if name == 'Stop Orchestra and close')
-    assert bool(user32.IsWindowEnabled(wintypes.HWND(stop_button))) == original_host
-    read_text = ("Add-Type -AssemblyName UIAutomationClient; $d=[Windows.Automation.AutomationElement]::FromHandle([IntPtr]" + str(dialog) + "); "
-                 "$d.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object {$_.Current.Name + '|' + $_.Current.AutomationId}")
-    text = subprocess.check_output(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', read_text], creationflags=subprocess.CREATE_NO_WINDOW, timeout=12)
-    assert (b'Running workflows: 0' if original_host else b'cannot stop the original Portal') in text, text
-    # TDM_CLICK_BUTTON is TaskDialog's documented button action. Unlike BM_CLICK it also
-    # works when another process has the foreground. Use the actual labeled button's ID.
-    match = re.search(rb'^' + re.escape(action.encode()) + rb'\|CommandButton_(\d+)\r?$', text, re.MULTILINE)
-    assert match, text
-    assert user32.PostMessageW(dialog, 0x0400 + 102, int(match[1]), 0)
+    stop = original_host and (not legacy or background)
+    text = dialog_text(dialog)
+    # WinForms applies disabled button states after creating the native controls.
+    assert bool(user32.IsWindowEnabled(wintypes.HWND(stop_button))) == stop, (stop, names, text)
+    if original_host:
+        assert (b'Started in the background' if background else b'Started as a foreground Portal') in text, text
+        if stop: assert (b'Running workflows: unknown' if legacy else b'Running workflows: 0') in text, text
+    else: assert b'cannot stop the original Portal' in text, text
+    press(dialog, text, action)
     until(lambda: not any(h == dialog and n == 'Close Orchestra' and p == pid for h, n, p in windows()), 'close dialog dismissed')
+    if action == 'Force stop…':
+        force = until(lambda: find('Force stop Orchestra'), 'separate force confirmation')
+        text = dialog_text(force)
+        assert b'without waiting for cleanup' in text and b'Active work may be lost' in text
+        press(force, text, confirm)
+        until(lambda: not find('Force stop Orchestra'), 'force confirmation dismissed')
 
 
-def verify(tool, background, actionview=None, playwright=None):
+def verify(tool, background, actionview=None, playwright=None, legacy_tool=None, force=False):
     tmp = Path(os.environ['LOCALAPPDATA'], 'Temp', 'opencode')
     with tempfile.TemporaryDirectory(prefix='orchestra-close-', dir=tmp if tmp.is_dir() else None) as root:
         root = Path(root)
@@ -127,34 +178,55 @@ def verify(tool, background, actionview=None, playwright=None):
         fg = None
         try:
             if not background:
-                fg = subprocess.Popen([*tool, 'portal'], env=env, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                fg = subprocess.Popen([*(legacy_tool or tool), 'portal'], env=env, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 until(lambda: (root/'.orchestra.pids.json').exists(), 'foreground service started')
+            elif legacy_tool:
+                subprocess.run([*legacy_tool, 'open', '--print-url'], env=env, cwd=root, check=True, timeout=30)
             launch()
             window = until(lambda: next(iter(main_windows()), None), 'desktop window')
+            verify_frame(window[0])
             tracker = json.loads((root/'.orchestra.pids.json').read_text())
             if fg:
                 assert tracker['ownerPid'] == fg.pid
             launch()
             assert main_windows() == [window], 'a second open should focus the first window'
             verify_view('select')
-            choose(window, 'Cancel')
+            mode = dict(legacy=bool(legacy_tool), background=background)
+            choose(window, 'Cancel', **mode)
             assert main_windows() == [window], 'Cancel must preserve the same window'
-            choose(window, 'Disconnect')
+            choose(window, 'Disconnect', **mode)
             until(lambda: not main_windows(), 'window disconnected')
             assert json.loads(urlopen(url+'/api/status', timeout=3).read())['status'] == 'running'
             launch()
             window = until(lambda: next(iter(main_windows()), None), 'reopened desktop window')
             assert json.loads((root/'.orchestra.pids.json').read_text()) == tracker
             verify_view('restored')
-            choose(window, 'Stop Orchestra and close')
+            held = []
+            if force:
+                choose(window, 'Force stop…', confirm='Cancel', **mode)
+                assert main_windows() == [window] and json.loads(urlopen(url+'/api/status', timeout=3).read())['status'] == 'running'
+                kernel = ctypes.windll.kernel32; kernel.OpenProcess.restype = wintypes.HANDLE
+                for pid in (tracker['ownerPid'], tracker['processes']['fixture']['processId']):
+                    h = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE only, the fixture's original processes
+                    assert h
+                    held.append(wintypes.HANDLE(h))
+                choose(window, 'Force stop…', confirm='Force stop and close', **mode)
+            else: choose(window, 'Stop Orchestra and close', **mode)
             until(lambda: not any(w[2] == window[2] for w in windows()), 'shutdown completed and window closed')
-            assert (root/'eof').read_text() == (root/'hook').read_text() == 'yes'
-            assert not (root/'.orchestra.pids.json').exists()
+            if force:
+                for h in held:
+                    try: assert kernel.WaitForSingleObject(h, 5000) == 0
+                    finally: kernel.CloseHandle(h)
+                assert not (root/'hook').exists(), 'forced termination must not be reported as a graceful shutdown'
+            else:
+                if not legacy_tool: assert (root/'eof').read_text() == 'yes'
+                assert (root/'hook').read_text() == 'yes' and not (root/'.orchestra.pids.json').exists()
             assert len((root/'starts').read_text().splitlines()) == 1
             if fg:
-                assert fg.wait(timeout=5) == 0
-            print(('Background' if background else 'Foreground') + ': Cancel, Disconnect, reopen, exact host/service reuse, graceful Stop and afterStop: passed', flush=True)
-            if background and not actionview:
+                code = fg.wait(timeout=5)
+                assert force or code == 0
+            print(('Legacy ' if legacy_tool else '') + ('background' if background else 'foreground') + ': ' + ('cancelled and confirmed force stop' if force else 'graceful stop and afterStop') + ': passed', flush=True)
+            if background and not actionview and not legacy_tool and not force:
                 launch()
                 stale = until(lambda: next(iter(main_windows()), None), 'stale-window fixture')
                 launch('--stop')
@@ -183,9 +255,15 @@ if __name__ == '__main__':
     parser.add_argument('tool', type=Path)
     parser.add_argument('--actionview', type=Path)
     parser.add_argument('--playwright', type=Path)
+    parser.add_argument('--legacy-tool', type=Path, help='Optional released 0.16.0 Orchestra.Cli.dll, for a real rolling-upgrade test')
     args = parser.parse_args()
     if bool(args.actionview) != bool(args.playwright): parser.error('Pass both --actionview and --playwright, or neither')
     path = args.tool.resolve(strict=True)
     exe = (['dotnet'] if path.suffix.lower() == '.dll' else []) + [str(path)]
     verify(exe, True, args.actionview.resolve(strict=True) if args.actionview else None, args.playwright.resolve(strict=True) if args.playwright else None)
     verify(exe, False)
+    verify(exe, True, force=True)
+    if args.legacy_tool:
+        old = ['dotnet', str(args.legacy_tool.resolve(strict=True))]
+        verify(exe, True, legacy_tool=old)
+        verify(exe, False, legacy_tool=old, force=True)

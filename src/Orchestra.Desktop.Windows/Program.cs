@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -24,11 +25,13 @@ internal sealed class PortalWindow : Form
 	private readonly Uri _origin;
 	private readonly WebView2 _view = new() { Dock = DockStyle.Fill };
 	private bool _ready, _asking, _exit, _closeBeforeReady;
+	private bool _active;
 	internal int ExitCode { get; private set; }
 
 	internal PortalWindow(Uri origin, string storage, string icon)
 	{
 		_origin = origin;
+		BackColor = _view.DefaultBackgroundColor = WindowFrame.Canvas;
 		Text = WindowTitle; Icon = new Icon(icon); Size = new Size(1200, 800);
 		StartPosition = FormStartPosition.CenterScreen;
 		_view.CreationProperties = new CoreWebView2CreationProperties { UserDataFolder = storage };
@@ -54,6 +57,18 @@ internal sealed class PortalWindow : Form
 			}
 			catch (Exception ex) when (!IsDisposed) { Console.Error.WriteLine(ex.Message); ExitCode = 1; Finish(); }
 		};
+	}
+	protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); WindowFrame.Apply(Handle, _active); }
+	protected override void OnActivated(EventArgs e) { base.OnActivated(e); _active = true; WindowFrame.Apply(Handle, true); }
+	protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); _active = false; if (IsHandleCreated) WindowFrame.Apply(Handle, false); }
+	protected override void WndProc(ref Message m)
+	{
+		base.WndProc(ref m);
+		if (m.Msg is 0x031a or 0x001a && IsHandleCreated) // WM_THEMECHANGED / WM_SETTINGCHANGE, including high contrast
+		{
+			WindowFrame.Apply(Handle, _active);
+			if (_view is { IsDisposed: false }) BackColor = _view.DefaultBackgroundColor = WindowFrame.Canvas;
+		}
 	}
 	private static void Browse(string address)
 	{
@@ -81,25 +96,34 @@ internal sealed class PortalWindow : Form
 			if (IsDisposed) return;
 			if (line is null or "closed") { Finish(); return; }
 			if (line == "focus") { if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; Activate(); }
-			else if (line.StartsWith("prompt ") && _asking) Prompt(line[7..]);
-			else if (line.StartsWith("error "))
-			{
-				Text = WindowTitle; MessageBox.Show(this, line[6..], "Could not confirm shutdown", MessageBoxButtons.OK, MessageBoxIcon.Warning); _asking = false;
-			}
+			else if (line.StartsWith("prompt ") && _asking && JsonSerializer.Deserialize<DesktopCloseOptions>(line[7..]) is { } offer) Prompt(offer);
 		}
 	}
-	private void Prompt(string status)
+	private void Prompt(DesktopCloseOptions offer)
 	{
+		Text = WindowTitle;
 		var disconnect = new TaskDialogButton("Disconnect");
-		var stop = new TaskDialogButton("Stop Orchestra and close") { Enabled = status != "unavailable" };
+		var stop = new TaskDialogButton("Stop Orchestra and close") { Enabled = offer.CanStop };
+		var force = new TaskDialogButton("Force stop…");
 		var page = new TaskDialogPage { Caption = "Close Orchestra", Heading = "Close this window?", Text =
-			"Disconnect leaves Orchestra and its services running.\n\n" + (status == "unavailable" ? "This window cannot stop the original Portal. You can still disconnect." :
-			$"Stopping Orchestra interrupts active workflows, shuts down its managed services, and disconnects other windows. Running workflows: {status}."),
+			"Disconnect closes only this window.\n\n" + offer.Detail,
 			AllowCancel = true, DefaultButton = disconnect };
-		page.Buttons.Add(disconnect); page.Buttons.Add(stop); page.Buttons.Add(TaskDialogButton.Cancel);
+		page.Buttons.Add(disconnect); page.Buttons.Add(stop);
+		if (offer.CanForce) page.Buttons.Add(force);
+		page.Buttons.Add(TaskDialogButton.Cancel);
 		var choice = TaskDialog.ShowDialog(this, page);
 		if (choice == disconnect) { Console.WriteLine("disconnect"); Finish(); }
-		else if (choice == stop && stop.Enabled) { Text = "Stopping Orchestra…"; Console.WriteLine("stop"); }
+		else if (choice == stop && offer.CanStop) { Text = "Stopping Orchestra…"; Console.WriteLine("stop"); }
+		else if (choice == force && offer.CanForce && ConfirmForce()) { Text = "Stopping Orchestra…"; Console.WriteLine("force"); }
 		else { _asking = false; Console.WriteLine("cancel"); }
+	}
+	private bool ConfirmForce()
+	{
+		var kill = new TaskDialogButton("Force stop and close");
+		var page = new TaskDialogPage { Caption = "Force stop Orchestra", Heading = "End the connected Portal immediately?", Icon = TaskDialogIcon.Warning,
+			Text = $"This ends the Portal at {_origin.GetLeftPart(UriPartial.Authority)} and its remaining child processes without waiting for cleanup. Active work may be lost.",
+			AllowCancel = true, DefaultButton = TaskDialogButton.Cancel };
+		page.Buttons.Add(TaskDialogButton.Cancel); page.Buttons.Add(kill);
+		return TaskDialog.ShowDialog(this, page) == kill;
 	}
 }
