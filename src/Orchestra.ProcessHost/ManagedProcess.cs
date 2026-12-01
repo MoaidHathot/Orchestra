@@ -251,7 +251,10 @@ public sealed partial class ManagedProcess : IAsyncDisposable
 				{
 					// Attempt graceful shutdown with timeout
 					var timeout = timeoutSeconds ?? _config.ShutdownTimeoutSeconds;
-					KillProcessGracefully(_process);
+					// EOF is a cooperative shutdown request. Killing the process immediately after
+					// closing stdin races its cleanup and can orphan descendants of a shell shim.
+					try { _process.StandardInput.Close(); }
+					catch (IOException) { /* child already closed the pipe */ }
 
 					using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeout));
 					try
@@ -435,31 +438,6 @@ public sealed partial class ManagedProcess : IAsyncDisposable
 		{
 			if (_readinessRegex.IsMatch(e.Data))
 				_readinessTcs.TrySetResult(true);
-		}
-	}
-
-	/// <summary>
-	/// Attempts graceful shutdown of the process. Closes stdin first (some frameworks
-	/// like Node.js detect stdin EOF), then kills the process directly. Since the
-	/// process is started without a cmd.exe/sh wrapper, the kill signal goes to the
-	/// actual process, not an intermediary shell.
-	/// </summary>
-	private void KillProcessGracefully(Process process)
-	{
-		try
-		{
-			// Close stdin first — gives processes that watch for stdin EOF
-			// (e.g. Node.js MCP servers) a chance to begin cleanup.
-			try { process.StandardInput.Close(); }
-			catch { /* stdin may already be closed */ }
-
-			// Kill the process directly. Since we start the command without a
-			// cmd.exe/sh wrapper, this terminates the actual process (not a shell).
-			process.Kill();
-		}
-		catch (InvalidOperationException)
-		{
-			// Already exited
 		}
 	}
 

@@ -52,6 +52,18 @@ public class ManagedProcessTests
 	}
 
 	[Fact]
+	public async Task StopAsync_AllowsTheServiceToFinishCleanupAfterStdinEof()
+	{
+		var config = new ProcessService { Name = "cooperative", Command = "node", Arguments = ["-e",
+			"process.stdin.resume(); process.stdin.on('end',()=>setTimeout(()=>process.exit(42),100)); console.log('READY')"],
+			Readiness = new() { StdoutPattern = "^READY$", TimeoutSeconds = 10 }, Required = true };
+		await using var managed = new ManagedProcess(config, NullLogger.Instance);
+		(await managed.StartAsync()).Should().BeTrue();
+		await managed.StopAsync();
+		managed.ExitCode.Should().Be(42, "the process should exit itself after cleanup");
+	}
+
+	[Fact]
 	public async Task StartAsync_WithReadinessPattern_WaitsForMatch()
 	{
 		ProcessService config;
