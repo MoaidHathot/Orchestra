@@ -198,6 +198,7 @@ public static partial class TemplateResolver
 			{
 				Name = local.Name,
 				Type = local.Type,
+				ConnectOnFirstUse = local.ConnectOnFirstUse,
 				Command = ResolveStatic(local.Command, parameters, context),
 				Arguments = local.Arguments
 					.Select(arg => ResolveStatic(arg, parameters, context))

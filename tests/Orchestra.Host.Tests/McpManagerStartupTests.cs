@@ -104,6 +104,38 @@ public class McpManagerStartupTests
 	}
 
 	[Fact]
+	public async Task OptInStdioBackendStartsOnlyWhenItsRouteIsUsed()
+	{
+		using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+		var dir = Directory.CreateTempSubdirectory("orchestra-lazy-stdio-");
+		try
+		{
+			var marker = Path.Combine(dir.FullName, "starts"); var script = Path.Combine(dir.FullName, "backend.cjs");
+			File.WriteAllText(script, """
+				require('node:fs').appendFileSync(process.argv[2], 'started\n');
+				require('node:readline').createInterface({input:process.stdin}).on('line', l => {
+				  const m=JSON.parse(l); if (m.id == null) return;
+				  const result=m.method==='initialize' ? {protocolVersion:m.params.protocolVersion,serverInfo:{name:'fixture',version:'1'},capabilities:{tools:{}}} :
+				    m.method==='tools/list' ? {tools:[{name:'echo',description:'fixture',inputSchema:{type:'object',properties:{}}}]} : {content:[{type:'text',text:'ok'}]};
+				  console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result}));
+				});
+				""");
+			var local = OrchestrationParser.ParseMcps(JsonSerializer.Serialize(new { mcps = new[] { new { name = "external", type = "local", command = "node", arguments = new[] { script, marker }, connectOnFirstUse = true } } })).Single();
+			await using var healthy = new HttpBackend(); await healthy.StartAsync(timeout.Token);
+			await using var manager = CreateManager(); var other = CreateRemoteMcp("other", healthy.Endpoint);
+			await manager.InitializeAsync([local, other], timeout.Token);
+			await using var client = await ConnectAsync(manager, other, timeout.Token);
+			(await client.ListToolsAsync(cancellationToken: timeout.Token)).Should().ContainSingle();
+			File.Exists(marker).Should().BeFalse("starting the host and using other routes must not launch this login-capable client");
+			await using var requested = await ConnectAsync(manager, local, timeout.Token);
+			(await requested.ListToolsAsync(cancellationToken: timeout.Token)).Should().ContainSingle(t => t.Name == "echo");
+			(await requested.CallToolAsync("echo", cancellationToken: timeout.Token)).IsError.Should().NotBe(true);
+			File.ReadAllLines(marker).Should().ContainSingle();
+		}
+		finally { dir.Delete(true); }
+	}
+
+	[Fact]
 	public async Task InitializeAsync_StdioRestoreFailure_AbortsAndDisposesEarlierConnections()
 	{
 		using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));

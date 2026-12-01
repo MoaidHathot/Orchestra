@@ -356,6 +356,9 @@ public static class OrchestrationParser
 			var name = root.GetProperty("name").GetString()!;
 			var hasAuth = root.TryGetProperty("auth", out var auth);
 			var hasTools = root.TryGetProperty("allowedTools", out var tools);
+			var hasDeferred = root.TryGetProperty("connectOnFirstUse", out var deferred);
+			if (hasDeferred && (!globalMcps || type != McpType.Local || deferred.ValueKind is not (JsonValueKind.True or JsonValueKind.False)))
+				throw new JsonException($"MCP '{name}': connectOnFirstUse must be a boolean on a local connection in orchestra.mcp.json.");
 			if ((hasAuth || hasTools) && (!globalMcps || type != McpType.Remote))
 				throw new JsonException($"MCP '{name}': auth and allowedTools belong on a remote connection in orchestra.mcp.json. Reference it by name in the workflow.");
 
@@ -423,6 +426,7 @@ public static class OrchestrationParser
 						: [],
 					WorkingDirectory = ResolveWorkingDirectory(root, context),
 					Environment = ReadEnvironment(root, name),
+					ConnectOnFirstUse = hasDeferred && deferred.GetBoolean(),
 					Timeout = timeout,
 					TimeoutTemplate = timeoutTemplate,
 				},

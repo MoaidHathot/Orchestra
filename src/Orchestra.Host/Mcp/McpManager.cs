@@ -1008,6 +1008,9 @@ public partial class McpManager : IMcpResolver, IMcpStepAdmission, IAsyncDisposa
 		foreach (var mcp in globalMcps)
 		{
 			if (mcp is RemoteMcp { Auth: not null } && !ProbeDelegatedAtStartup) continue;
+			// These stdio servers are already registered with WithDeferConnection above. Some clients
+			// open their own interactive sign-in even on tools/list. Leave them asleep until requested.
+			if (mcp is LocalMcp { ConnectOnFirstUse: true }) continue;
 			var target = mcp is RemoteMcp remote ? remote.Endpoint : ((LocalMcp)mcp).Command;
 			using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 			timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));

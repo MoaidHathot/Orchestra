@@ -90,6 +90,11 @@ an independently launched CLI. Desktop prompts created by other processes, arbit
 steps, external services, and manual `orchestra mcp connect` invocations are outside this inbox.
 For investigation of such prompts, use the identity provider's sign-in log and correlation ID.
 
+A global **local (stdio)** MCP which manages its own login can set `"connectOnFirstUse": true`
+in `orchestra.mcp.json`. This prevents host startup from launching it just to list its tools.
+Using that backend later can still open its own sign-in; use managed Entra connections when
+authentication must wait for an explicit inbox action.
+
 Notifications contain only the request ID, status, server, workflow, run and step, never a token,
 prompt, callback URL or approval link. Equal failures on a connection are coalesced for two minutes;
 each request still has its own audit entry. Webhook delivery is best-effort, with bounded buffering

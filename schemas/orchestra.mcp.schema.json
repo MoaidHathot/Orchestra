@@ -52,6 +52,10 @@
                 "description": "Executable to run for the local MCP server (e.g., 'npx', 'node', 'python').",
                 "minLength": 1
               },
+              "connectOnFirstUse": {
+                "type": "boolean", "default": false,
+                "description": "Delay launching and probing this global stdio server until its route is used. Useful for external clients that open sign-in during tool discovery. The client still owns its authentication."
+              },
               "arguments": {
                 "type": "array",
                 "description": "Command-line arguments for the MCP server process.",
