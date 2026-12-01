@@ -44,6 +44,9 @@
     <ProjectReference Include="..\Orchestra.Watchers\Orchestra.Watchers.csproj" />
     <!-- Portal host + UI (the `orchestra portal` subcommand). -->
     <ProjectReference Include="..\Orchestra.Portal\Orchestra.Portal.csproj" />
+    <!-- A separately launched WinForms/WebView2 helper. The CLI itself remains a portable .NET tool. -->
+    <ProjectReference Include="..\Orchestra.Desktop.Windows\Orchestra.Desktop.Windows.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" PrivateAssets="all" />
+    <Content Include="Desktop\*.py;Desktop\*.js" Link="desktop\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="false" />
   </ItemGroup>
 
   <!--
@@ -97,7 +100,12 @@
   <!-- Expand the wildcard AFTER the Portal reference builds. An evaluation-time glob captures
        only index.html on a clean checkout, silently omitting the new JS, icons and manifest. -->
   <Target Name="CollectBuiltPortalFiles" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolveProjectReferences" Condition="'$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup><_DesktopOutput>..\Orchestra.Desktop.Windows\bin\$(Configuration)\net10.0-windows\</_DesktopOutput></PropertyGroup>
     <ItemGroup>
+      <_DesktopFile Include="$(_DesktopOutput)Orchestra.Desktop.Windows.dll;$(_DesktopOutput)Orchestra.Desktop.Windows.runtimeconfig.json;$(_DesktopOutput)Orchestra.Desktop.Windows.deps.json;$(_DesktopOutput)Microsoft.Web.WebView2.Core.dll;$(_DesktopOutput)Microsoft.Web.WebView2.WinForms.dll" />
+      <_DesktopLoader Include="$(_DesktopOutput)runtimes\**\WebView2Loader.dll" />
+      <Content Include="@(_DesktopLoader)" Link="desktop\windows\runtimes\%(_DesktopLoader.RecursiveDir)WebView2Loader.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="false" />
+      <Content Include="@(_DesktopFile)" Link="desktop\windows\%(_DesktopFile.RecursiveDir)%(_DesktopFile.Filename)%(_DesktopFile.Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="false" />
       <_BuiltPortalFile Include="..\Orchestra.Portal\wwwroot\**\*" />
       <Content Include="@(_BuiltPortalFile)" Link="wwwroot\%(_BuiltPortalFile.RecursiveDir)%(_BuiltPortalFile.Filename)%(_BuiltPortalFile.Extension)"
                CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="false" />

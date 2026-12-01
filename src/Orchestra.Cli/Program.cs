@@ -22,6 +22,8 @@ public class Program
 		// Private re-entry for a detached local host. The public `open` verb owns validation and discovery.
 		if (args is [Hosting.PortalLauncher.ChildVerb, var configPath, var bindings])
 			return Hosting.PortalLauncher.RunBackgroundAsync(configPath, bindings).GetAwaiter().GetResult();
+		if (args is [Hosting.AppWindow.ChildVerb, var profilePath, var key, var address])
+			return Hosting.AppWindow.RunAsync(profilePath, key, address).GetAwaiter().GetResult();
 		// A bare `orchestra` on an unconfigured machine gets a short "start here" banner instead
 		// of the full verb list. Handled here rather than in Configure so the command map that
 		// CommandAppTester exercises is untouched.

@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/Orchestra.Engine/Orchestra.Engine.csproj" />
     <Project Path="src/Orchestra.Cli/Orchestra.Cli.csproj" />
+    <Project Path="src/Orchestra.Desktop.Windows/Orchestra.Desktop.Windows.csproj" />
     <Project Path="src/Orchestra.Client/Orchestra.Client.csproj" />
     <Project Path="src/Orchestra.Copilot/Orchestra.Copilot.csproj" />
     <Project Path="src/Orchestra.OpenCode/Orchestra.OpenCode.csproj" />

@@ -112,6 +112,11 @@ internal static class PortalLauncher
 	private static extern int CreateSession();
 	[DllImport("libc", EntryPoint = "getsid")]
 	private static extern int GetSession(int pid);
+	internal static void DetachFromTerminal()
+	{
+		if (!OperatingSystem.IsWindows() && CreateSession() < 0 && GetSession(0) != Environment.ProcessId)
+			throw new InvalidOperationException("Could not detach from the launching terminal.");
+	}
 
 	internal static async Task<int> RunBackgroundAsync(string configPath, string bindings)
 	{
@@ -125,8 +130,7 @@ internal static class PortalLauncher
 		Console.SetOut(writer); Console.SetError(writer); Console.SetIn(TextReader.Null);
 		try
 		{
-			if (!OperatingSystem.IsWindows() && CreateSession() < 0 && GetSession(0) != Environment.ProcessId)
-				throw new InvalidOperationException("Could not detach the Portal from its launching terminal.");
+			DetachFromTerminal();
 			await PortalApp.RunAsync(["--urls", bindings], typeof(Program), useAppBaseContentRoot: true, onStarted: _ =>
 			{
 				// Normal runtime logs are managed by the host. Don't grow an unbounded second console log.
