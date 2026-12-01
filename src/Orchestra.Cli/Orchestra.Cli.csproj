@@ -114,6 +114,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Orchestra.Cli.Tests" />
+    <Compile Include="..\Shared\DesktopCloseOptions.cs" Link="Hosting\DesktopCloseOptions.cs" />
     <InternalsVisibleTo Include="Orchestra.Exec.Tests" />
   </ItemGroup>
 

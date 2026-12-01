@@ -47,6 +47,11 @@ internal sealed class PortalProfile
 	public Task<PortalInstanceInfo?> ContactAsync(bool stop, CancellationToken token) =>
 		ExchangeAsync([stop ? (byte)2 : (byte)1], token);
 
+	// 0.16 understands only status and background stop, with no instance GUID on the wire.
+	// Check the OS peer of THIS connected pipe before writing even one stop byte.
+	internal Task<PortalInstanceInfo?> ContactPeerAsync(bool stop, int pid, Func<bool> stillOriginal, CancellationToken token) =>
+		ExchangeAsync([stop ? (byte)2 : (byte)1], token, pipe => PortalPipePeer.ProcessId(pipe) == pid && stillOriginal());
+
 	/// <summary>Requested only after a desktop user confirms. The server compares the identity, not just the profile/port.</summary>
 	public async Task StopConnectedAsync(Guid instanceId, CancellationToken token)
 	{
@@ -67,7 +72,7 @@ internal sealed class PortalProfile
 		}
 	}
 
-	private async Task<PortalInstanceInfo?> ExchangeAsync(byte[] request, CancellationToken token)
+	private async Task<PortalInstanceInfo?> ExchangeAsync(byte[] request, CancellationToken token, Func<NamedPipeClientStream, bool>? verifyPeer = null)
 	{
 		using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
 		deadline.CancelAfter(TimeSpan.FromSeconds(2));
@@ -75,6 +80,7 @@ internal sealed class PortalProfile
 		try
 		{
 			await pipe.ConnectAsync(200, deadline.Token);
+			if (verifyPeer != null && !verifyPeer(pipe)) return null;
 			await pipe.WriteAsync(request, deadline.Token);
 			var header = new byte[4]; await pipe.ReadExactlyAsync(header, deadline.Token);
 			var length = BinaryPrimitives.ReadInt32LittleEndian(header);
