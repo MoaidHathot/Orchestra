@@ -38,6 +38,10 @@ public class CompanionWindowTests(PortalServerFixture server) : PlaywrightTestBa
 			await Page.GetByText("Task Board is unavailable", new() { Exact = true }).WaitForAsync();
 			(await Page.Locator("iframe[title='Task Board']").CountAsync()).Should().Be(0);
 			state = "ready"; await Page.GetByRole(AriaRole.Button, new() { Name = "Retry", Exact = true }).ClickAsync(); await draft.WaitForAsync();
+			await Page.RouteAsync(url, r => r.AbortAsync());
+			await Page.GetByRole(AriaRole.Button, new() { Name = "Retry", Exact = true }).ClickAsync();
+			await Page.GetByText("Cannot reach dashboard from this browser", new() { Exact = true }).WaitForAsync();
+			await Page.UnrouteAsync(url); await Page.GetByRole(AriaRole.Button, new() { Name = "Retry", Exact = true }).ClickAsync(); await draft.WaitForAsync();
 		}
 		finally { await companion.StopAsync(); }
 	}

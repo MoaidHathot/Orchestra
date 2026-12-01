@@ -41,6 +41,20 @@ export default function CompanionWindow({ children }: { children: React.ReactNod
   }, [refresh]);
 
   const active = apps.some(a => a.id === selected && canEmbed(a)) ? selected : null;
+  const activeApp = apps.find(a => a.id === active);
+  const probeUrl = activeApp && online(activeApp) ? activeApp.url : null;
+  const revision = active === null ? 0 : revisions[active] ?? 0;
+  const [unreachable, setUnreachable] = useState<string | null>(null);
+  useEffect(() => {
+    setUnreachable(null);
+    if (!probeUrl) return;
+    // A cross-origin iframe fires load even on failure. A credential-free HEAD from the
+    // actual browser can identify a network failure, but cannot prove the page permits embedding.
+    let current = true; const c = new AbortController(); const timer = setTimeout(() => c.abort(), 4000);
+    void fetch(probeUrl, { method: 'HEAD', mode: 'no-cors', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', signal: c.signal })
+      .catch(() => { if (current) setUnreachable(probeUrl); }).finally(() => clearTimeout(timer));
+    return () => { current = false; clearTimeout(timer); c.abort(); };
+  }, [probeUrl, revision]);
   const choose = (id: string | null) => {
     setSelected(id); if (id !== null) setVisited(old => new Set(old).add(id));
     try { if (id === null) localStorage.removeItem(storageKey); else localStorage.setItem(storageKey, id); } catch { /* Storage is optional. */ }
@@ -64,7 +78,7 @@ export default function CompanionWindow({ children }: { children: React.ReactNod
     <div className="companion-panel" role={apps.length ? 'tabpanel' : undefined} aria-labelledby={apps.length ? 'tab-dashboard' : undefined} id="panel-dashboard" hidden={active !== null}>{children}</div>
     {apps.filter(canEmbed).map(app => <section key={app.id} id={`panel-${domId(app.id)}`} className="companion-panel companion-view" role="tabpanel" aria-labelledby={`tab-${domId(app.id)}`} hidden={active !== app.id}>
       <div className="companion-tools"><strong>{app.title}</strong>
-        <span role="status">{disconnected ? 'Cannot refresh service status' : online(app) ? 'Service running' : `${app.title} is unavailable`}</span>
+        <span role="status">{disconnected ? 'Cannot refresh service status' : !online(app) ? `${app.title} is unavailable` : unreachable === app.url ? 'Cannot reach dashboard from this browser' : 'Service running'}</span>
         <button type="button" className="btn" onClick={() => { void refresh(); setRevisions(v => ({ ...v, [app.id]: (v[app.id] ?? 0) + 1 })); }}>Retry</button>
         <a href={app.url} target="_blank" rel="noopener noreferrer">Open in browser ↗</a>
       </div>
