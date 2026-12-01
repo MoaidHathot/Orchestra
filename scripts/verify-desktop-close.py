@@ -100,12 +100,21 @@ def press(dialog, text, action):
     assert user32.PostMessageW(dialog, 0x0400 + 102, int(match[1]), 0)  # TDM_CLICK_BUTTON
 
 
+def wait_for_buttons(dialog, required):
+    def ready():
+        rows = windows(dialog)
+        return rows if required.issubset({name for _, name, _ in rows}) else None
+    return until(ready, 'native task dialog has created its labeled buttons')
+
+
 def choose(window, action, original_host=True, legacy=False, background=True, confirm=None):
     hwnd, _, pid = window
     assert user32.PostMessageW(hwnd, 0x0112, 0xF060, 0)  # SC_CLOSE, same as the title bar and Alt+F4.
     def find(title): return next((h for h, s, p in windows() if s == title and p == pid), None)
     dialog = until(lambda: find('Close Orchestra'), 'native close dialog')
-    contents = windows(dialog)
+    required = {'Disconnect', 'Stop Orchestra and close', 'Cancel'}
+    if original_host: required.add('Force stop…')
+    contents = wait_for_buttons(dialog, required)
     names = [name for _, name, _ in contents]
     assert all(name in names for name in ('Disconnect', 'Stop Orchestra and close', 'Cancel')), names
     assert ('Force stop…' in names) == original_host, names
@@ -122,6 +131,7 @@ def choose(window, action, original_host=True, legacy=False, background=True, co
     until(lambda: not any(h == dialog and n == 'Close Orchestra' and p == pid for h, n, p in windows()), 'close dialog dismissed')
     if action == 'Force stop…':
         force = until(lambda: find('Force stop Orchestra'), 'separate force confirmation')
+        wait_for_buttons(force, {'Cancel', 'Force stop and close'})
         text = dialog_text(force)
         assert b'without waiting for cleanup' in text and b'Active work may be lost' in text
         press(force, text, confirm)
