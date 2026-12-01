@@ -78,7 +78,7 @@ def verify_frame(hwnd):
         bmp = wintypes.HANDLE(gdi.CreateCompatibleBitmap(dc, width, height)); old = wintypes.HANDLE(gdi.SelectObject(mem, bmp))
         try:
             assert user32.PrintWindow(h, mem, 2)
-            assert any(gdi.GetPixel(mem, width//2, y) == 0x221b16 for y in range(8, 25, 2)), 'rendered caption should match the Portal tab bar'
+            assert any(gdi.GetPixel(mem, width//2, y) == 0x221c1b for y in range(8, 25, 2)), 'rendered caption should match the Portal tab bar'
         finally:
             gdi.SelectObject(mem, old); gdi.DeleteObject(bmp); gdi.DeleteDC(mem); user32.ReleaseDC(h, dc)
     else:

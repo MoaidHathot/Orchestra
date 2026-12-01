@@ -72,8 +72,17 @@ public sealed class OpenCommandTests : IAsyncLifetime
 		var first = await Run("open", "--install-shortcut", "--shortcut-dir", dest, "--config", Config);
 		first.Exit.Should().Be(0, first.Text); Path.GetDirectoryName(first.Text).Should().Be(dest);
 		(File.Exists(first.Text) || Directory.Exists(first.Text)).Should().BeTrue();
+		var profile = new PortalProfile(Config);
+		if (!OperatingSystem.IsMacOS())
+		{
+			var asset = OperatingSystem.IsWindows() ? "orchestra.ico" : "orchestra-192.png";
+			var bytes = await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "wwwroot", "icons", asset));
+			var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes))[..12];
+			var cached = Path.Combine(profile.DirectoryPath, $"{Path.GetFileNameWithoutExtension(asset)}-{hash}{Path.GetExtension(asset)}");
+			(await File.ReadAllBytesAsync(cached)).Should().Equal(bytes, "the shortcut must reference a stable copy of this artwork across tool updates");
+		}
 		(await Run("open", "--install-shortcut", "--shortcut-dir", dest)).Exit.Should().Be(1);
-		(await new PortalProfile(Config).ContactAsync(false, default)).Should().BeNull("installing a shortcut must not start a host");
+		(await profile.ContactAsync(false, default)).Should().BeNull("installing a shortcut must not start a host");
 	}
 
 	[Fact]

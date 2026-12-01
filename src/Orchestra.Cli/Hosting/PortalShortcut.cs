@@ -34,7 +34,11 @@ internal static class PortalShortcut
 	private static string CopyIcon(PortalProfile profile, string iconDir, string name)
 	{
 		profile.EnsureDirectory();
-		var target = Path.Combine(profile.DirectoryPath, name); File.Copy(Path.Combine(iconDir, name), target, true); return target;
+		// Shells cache icons by path. A new drawing gets a new identity, independent of tool version.
+		var source = Path.Combine(iconDir, name);
+		var fingerprint = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(source)))[..12];
+		var target = Path.Combine(profile.DirectoryPath, $"{Path.GetFileNameWithoutExtension(name)}-{fingerprint}{Path.GetExtension(name)}");
+		File.Copy(source, target, true); return target;
 	}
 	private static string DesktopValue(string value) => value.Replace("\\", "\\\\");
 	private static string DesktopArg(string value) => DesktopValue("\"" + value.Replace("%", "%%").Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("`", "\\`").Replace("$", "\\$") + "\"");

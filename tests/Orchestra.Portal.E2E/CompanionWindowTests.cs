@@ -55,12 +55,29 @@ public class CompanionWindowTests(PortalServerFixture server) : PlaywrightTestBa
 		response.GetProperty("errors").GetArrayLength().Should().Be(0);
 		using var manifest = JsonDocument.Parse(response.GetProperty("data").GetString()!);
 		manifest.RootElement.GetProperty("display").GetString().Should().Be("standalone");
-		var icons = await Page.EvaluateAsync<int[]>("""
+		var icons = await Page.EvaluateAsync<string[]>("""
 			async () => { const m = await (await fetch('/manifest.webmanifest')).json(); return Promise.all(m.icons.map(async icon => {
-			  const im = new Image(); im.src = icon.src; await im.decode(); return im.naturalWidth === im.naturalHeight ? im.naturalWidth : 0;
+			  const im = new Image(); im.src = icon.src; await im.decode(); return `${icon.purpose}:${im.naturalWidth}x${im.naturalHeight}`;
 			})); }
 			""");
-		icons.Should().BeEquivalentTo([192, 512]);
+		icons.Should().BeEquivalentTo(["any:192x192", "any:512x512", "maskable:512x512"]);
+		var maskFits = await Page.EvaluateAsync<bool>("""
+			async () => {
+			  const m = await (await fetch('/manifest.webmanifest')).json();
+			  const im = new Image(); im.src = m.icons.find(i => i.purpose === 'maskable').src; await im.decode();
+			  const n = im.naturalWidth, c = document.createElement('canvas'); c.width = c.height = n;
+			  const ctx = c.getContext('2d'); ctx.drawImage(im, 0, 0); const { data } = ctx.getImageData(0, 0, n, n);
+			  let ink = 0;
+			  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+			    const p = 4 * (y*n+x); if (data[p+3] !== 255) return false;
+			    if ([0,1,2].some(k => Math.abs(data[p+k]-data[k]) > 12)) {
+			      ink++; if (Math.hypot(x+.5-n/2, y+.5-n/2) > .4*n) return false;
+			    }
+			  }
+			  return ink > .05*n*n;
+			}
+			""");
+		maskFits.Should().BeTrue("the mark must survive a platform cropping the full-bleed icon to the guaranteed safe circle");
 		// Chromium's page-level offline emulation need not disconnect an already-running worker.
 		// Exercise the actual shipped worker with a broken HTTP connection, then restore the endpoint.
 		using var http = new HttpClient(); var worker = await http.GetStringAsync(Server.BaseUrl + "/sw.js");

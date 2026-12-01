@@ -6,11 +6,11 @@ namespace Orchestra.Desktop.Windows;
 internal static class WindowFrame
 {
 	// COLORREF is 0x00BBGGRR. Use the same palette as the Portal's app and companion tab bar.
-	private const int Caption = 0x221b16; // #161b22
-	private const int ActiveBorder = 0x584f48, InactiveBorder = 0x3d3630; // #484f58 / #30363d
-	private const int Text = 0xf3ede6, MutedText = 0x9e948b; // #e6edf3 / #8b949e
+	private const int Caption = 0x221c1b; // #1b1c22
+	private const int ActiveBorder = 0x716362, InactiveBorder = 0x433938; // #626371 / #383943
+	private const int Text = 0xeaf1f3, MutedText = 0xc3b7b7; // #f3f1ea / #b7b7c3
 	private const int SystemDefault = -1; // DWMWA_COLOR_DEFAULT
-	internal static Color Canvas => SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(0x0d, 0x11, 0x17);
+	internal static Color Canvas => SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(0x14, 0x15, 0x19);
 
 	internal static void Apply(nint window, bool active)
 	{

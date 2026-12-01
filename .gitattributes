@@ -1,0 +1,3 @@
+# Vite copies parts of the input verbatim. Keep the tracked entry point reproducible on Windows.
+src/Orchestra.Portal/portal/index.html text eol=lf
+src/Orchestra.Portal/wwwroot/index.html text eol=lf

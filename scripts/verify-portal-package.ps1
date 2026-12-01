@@ -116,7 +116,7 @@ try {
   foreach ($asset in @('windows/Orchestra.Desktop.Windows.dll', 'windows/Orchestra.Desktop.Windows.runtimeconfig.json', 'windows/Microsoft.Web.WebView2.WinForms.dll', 'windows/runtimes/win-x64/native/WebView2Loader.dll', 'windows/runtimes/win-arm64/native/WebView2Loader.dll', 'linux.py', 'mac.js')) {
     if (-not (Test-Path -LiteralPath (Join-Path $payload "desktop/$asset"))) { throw "Package is missing desktop/$asset" }
   }
-  foreach ($file in @('wwwroot/index.html', 'wwwroot/manifest.webmanifest', 'wwwroot/sw.js', 'wwwroot/icons/orchestra-192.png', 'wwwroot/icons/orchestra-512.png', 'wwwroot/icons/orchestra.ico', 'wwwroot/icons/orchestra.icns', 'schemas/orchestration.schema.json', 'templates/smoke-test.yaml', 'skills/orchestration-authoring/SKILL.md', 'builtins/create-orchestration.json', 'builtins/configure-orchestra.json')) {
+  foreach ($file in @('wwwroot/index.html', 'wwwroot/manifest.webmanifest', 'wwwroot/sw.js', 'wwwroot/icons/orchestra.svg', 'wwwroot/icons/orchestra-192.png', 'wwwroot/icons/orchestra-512.png', 'wwwroot/icons/orchestra-maskable-512.png', 'wwwroot/icons/orchestra-touch-180.png', 'wwwroot/icons/orchestra.ico', 'wwwroot/icons/orchestra.icns', 'schemas/orchestration.schema.json', 'templates/smoke-test.yaml', 'skills/orchestration-authoring/SKILL.md', 'builtins/create-orchestration.json', 'builtins/configure-orchestra.json')) {
     if (-not (Test-Path -LiteralPath (Join-Path $payload $file))) { throw "Package is missing $file" }
   }
   $hashes = foreach ($component in @('Cli', 'Engine', 'Host', 'Copilot', 'OpenCode', 'Portal', 'Watchers', 'ProcessHost', 'Client')) {
