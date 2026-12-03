@@ -137,6 +137,48 @@ public class AuthenticationInboxTests : IDisposable
 			return new HttpResponseMessage(System.Net.HttpStatusCode.NoContent);
 		}
 	}
+	[Fact]
+	public async Task DesktopOptInSurvivesRestart_AndDeliversOnlyRedactedCoalescedAlertsWithoutAnyWindow()
+	{
+		var sender = new DesktopSender();
+		var opts = new Orchestra.Host.Hosting.OrchestrationHostOptions { DataPath = _root };
+		using (var inbox = Open())
+		using (var alerts = new DesktopInboxAlerts(inbox, opts, sender, NullLogger<DesktopInboxAlerts>.Instance))
+		{
+			await alerts.StartAsync(default);
+			alerts.Status.Enabled.Should().BeFalse(); (await alerts.TestAsync(default)).Enabled.Should().BeFalse();
+			sender.Sent.Reader.TryRead(out _).Should().BeFalse();
+			alerts.Configure(true).Enabled.Should().BeTrue();
+			await alerts.StopAsync(default);
+		}
+		using var restored = Open();
+		using var delivery = new DesktopInboxAlerts(restored, opts, sender, NullLogger<DesktopInboxAlerts>.Instance);
+		await delivery.StartAsync(default);
+		try
+		{
+			delivery.Status.Enabled.Should().BeTrue();
+			var jobs = Enumerable.Range(1,4).Select(n => restored.AuthorizeAsync(Request with { RunId = $"private-{n}" }, Server(), Discover, default)).ToArray();
+			var first = restored.Snapshot().Pending.First();
+			(await sender.Sent.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5))).Should().Be("approval");
+			restored.PendingCount.Should().Be(4); await restored.DecideAsync(first.Id, first.Group!, "remember", default); await Task.WhenAll(jobs);
+			_identity.NeedsLogin = true;
+			var pending = restored.AuthorizeAsync(Request, Server(), Discover, default);
+			(await sender.Sent.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5))).Should().Be("sign-in");
+			_identity.Finish.TrySetResult(); first = restored.Snapshot().Pending.Single(); await restored.DecideAsync(first.Id, first.Group!, "sign-in", default); await pending;
+			sender.Result = "blocked"; (await delivery.TestAsync(default)).Problem.Should().Be("blocked");
+			(await sender.Sent.Reader.ReadAsync()).Should().Be("test");
+			delivery.Configure(false).Enabled.Should().BeFalse(); (await delivery.TestAsync(default)).Enabled.Should().BeFalse();
+			sender.Sent.Reader.TryRead(out _).Should().BeFalse();
+		}
+		finally { await delivery.StopAsync(default); }
+	}
+	private sealed class DesktopSender : IInboxDesktopSender
+	{
+		public bool Available => true;
+		public string? Result;
+		public readonly System.Threading.Channels.Channel<string> Sent = System.Threading.Channels.Channel.CreateUnbounded<string>();
+		public Task<string?> SendAsync(string kind, CancellationToken token) { Sent.Writer.TryWrite(kind); return Task.FromResult(Result); }
+	}
 
 	[Fact]
 	public async Task MidCallExpiryWaitsForOneExplicitSignIn_GrantRevocationCannotBeUndoneByRegrant()

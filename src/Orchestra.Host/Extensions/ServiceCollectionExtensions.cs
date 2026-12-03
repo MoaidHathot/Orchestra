@@ -232,6 +232,9 @@ public static class ServiceCollectionExtensions
 		services.TryAddSingleton<IInboxIdentity>(sp => sp.GetRequiredService<EntraMcpCredentials>());
 		services.TryAddSingleton<AuthenticationInbox>();
 		services.AddHostedService<InboxNotifications>();
+		services.TryAddSingleton<IInboxDesktopSender, WindowsInboxSender>();
+		services.TryAddSingleton<DesktopInboxAlerts>();
+		services.AddHostedService(sp => sp.GetRequiredService<DesktopInboxAlerts>());
 		services.AddSingleton<McpManager>();
 
 		// McpServerOptions: a default registration so the launcher can resolve it even when

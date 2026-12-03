@@ -20,9 +20,20 @@ internal static class AppWindow
 		var name = "orchestra-window-" + Convert.ToHexStringLower(hash)[..32];
 		return OperatingSystem.IsWindows() ? name : "/tmp/" + name;
 	}
-	internal static async Task OpenAsync(PortalProfile profile, PortalInstanceInfo host, CancellationToken token)
+	internal static async Task<int> ReviewInboxAsync(string configPath)
 	{
-		var key = WindowKey(host); var pipe = FocusPipe(profile, key);
+		using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+		try
+		{
+			var profile = new PortalProfile(configPath);
+			if (await profile.ContactAsync(false, timeout.Token) is not { State: "ready", Url: not null } host) return 1;
+			await OpenAsync(profile, host, timeout.Token, inbox: true); return 0;
+		}
+		catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidOperationException or UnauthorizedAccessException) { return 1; }
+	}
+	internal static async Task OpenAsync(PortalProfile profile, PortalInstanceInfo host, CancellationToken token, bool inbox = false)
+	{
+		var key = WindowKey(host); var pipe = FocusPipe(profile, inbox ? key + "-inbox" : key);
 		FileStream? gate;
 		while ((gate = profile.TryLock("window-launch")) is null) await Task.Delay(100, token);
 		using (gate)
@@ -66,13 +77,13 @@ internal static class AppWindow
 		catch (IOException) { return false; }
 		catch (OperationCanceledException) when (!token.IsCancellationRequested) { return false; }
 	}
-	private static async Task ServeFocusAsync(string name, TextWriter input, CancellationToken token)
+	private static async Task ServeFocusAsync(string name, TextWriter input, CancellationToken token, string action = "focus")
 	{
 		while (!token.IsCancellationRequested)
 		{
 			using var pipe = new NamedPipeServerStream(name, PipeDirection.Out, 1, PipeTransmissionMode.Byte, PipeFlags);
 			await pipe.WaitForConnectionAsync(token);
-			await input.WriteLineAsync("focus");
+			await input.WriteLineAsync(action);
 			try { await pipe.WriteAsync(new byte[] { 1 }, token); } catch (IOException) { /* opener exited */ }
 		}
 	}
@@ -112,6 +123,7 @@ internal static class AppWindow
 					lock (errors) throw new InvalidOperationException("Desktop runtime did not start. " + errors.ToString().Trim());
 				}
 				focus = ServeFocusAsync(FocusPipe(profile, key), input, end.Token);
+				if (OperatingSystem.IsWindows()) focus = Task.WhenAll(focus, ServeFocusAsync(FocusPipe(profile, key + "-inbox"), input, end.Token, "inbox"));
 				while (await shell.StandardOutput.ReadLineAsync() is { } message)
 				{
 					if (message == "close") await ShowChoicesAsync();

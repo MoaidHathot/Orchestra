@@ -24,6 +24,8 @@ public class Program
 			return Hosting.PortalLauncher.RunBackgroundAsync(configPath, bindings).GetAwaiter().GetResult();
 		if (args is [Hosting.AppWindow.ChildVerb, var profilePath, var key, var address])
 			return Hosting.AppWindow.RunAsync(profilePath, key, address).GetAwaiter().GetResult();
+		if (args is ["__review-inbox", var config] && OperatingSystem.IsWindows())
+			return Hosting.AppWindow.ReviewInboxAsync(config).GetAwaiter().GetResult();
 		// A bare `orchestra` on an unconfigured machine gets a short "start here" banner instead
 		// of the full verb list. Handled here rather than in Configure so the command map that
 		// CommandAppTester exercises is untouched.

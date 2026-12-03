@@ -9,6 +9,7 @@ namespace Orchestra.Host.Api;
 public static class AuthenticationInboxApi
 {
 	public sealed record Response(string Group, string Decision);
+	public sealed record AlertPreference(bool Enabled);
 	private static readonly object Reviewer = new();
 	private static string Origin(HttpContext http) => $"{http.Request.Scheme}://{http.Request.Host}";
 	private static bool Local(HttpContext http)
@@ -61,6 +62,10 @@ public static class AuthenticationInboxApi
 			http.Items[Reviewer] = reviewer; return await next(invocation);
 		});
 		control.MapGet("", (AuthenticationInbox inbox, long? before) => Results.Ok(inbox.Snapshot(before ?? long.MaxValue)));
+		control.MapGet("/attention", (AuthenticationInbox inbox, string? instance, long? after) => Results.Ok(new { inbox.Instance, inbox.PendingCount, notices = inbox.NoticesSince(instance, after ?? 0) }));
+		control.MapGet("/notifications", (DesktopInboxAlerts alerts) => Results.Ok(alerts.Status));
+		control.MapPost("/notifications", (AlertPreference preference, DesktopInboxAlerts alerts) => Results.Ok(alerts.Configure(preference.Enabled)));
+		control.MapPost("/notifications/test", async (DesktopInboxAlerts alerts, CancellationToken token) => Results.Ok(await alerts.TestAsync(token)));
 		control.MapPost("/{id}/decision", async (string id, Response response, AuthenticationInbox inbox, HttpContext http, CancellationToken token) =>
 			await inbox.DecideAsync(id, response.Group, response.Decision, token, (string)http.Items[Reviewer]!) ? Results.NoContent() : Results.Conflict());
 		control.MapDelete("/rules/{id}", (string id, AuthenticationInbox inbox, HttpContext http) => inbox.Revoke(id, (string)http.Items[Reviewer]!) ? Results.NoContent() : Results.NotFound());

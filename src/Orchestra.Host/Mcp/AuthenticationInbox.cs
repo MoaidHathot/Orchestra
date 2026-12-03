@@ -57,6 +57,7 @@ public sealed partial class AuthenticationInbox : IDisposable
 	internal event Action<InboxAlert>? Notification;
 	internal string Instance { get; } = Guid.NewGuid().ToString("N");
 	public InboxNotice LatestNotice { get { lock (_lock) return _notice; } }
+	internal int PendingCount { get { lock (_lock) return _pending.Count; } }
 	private readonly Queue<InboxNotice> _notices = [];
 	internal InboxNotice[] NoticesSince(string? instance, long after)
 	{

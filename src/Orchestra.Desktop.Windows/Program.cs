@@ -10,6 +10,7 @@ internal static class Program
 	[STAThread]
 	private static int Main(string[] args)
 	{
+		if (args is ["--inbox-notification", var config, var kind]) return InboxToast.Send(config, kind);
 		if (args.Length is not (3 or 4) || !Uri.TryCreate(args[0], UriKind.Absolute, out var origin) ||
 			!origin.IsLoopback || origin.Scheme is not ("http" or "https")) return 1;
 		Uri? launch = null;
@@ -28,6 +29,7 @@ internal sealed class PortalWindow : Form
 	private readonly WebView2 _view = new() { Dock = DockStyle.Fill };
 	private bool _ready, _asking, _exit, _closeBeforeReady;
 	private bool _active;
+	private bool _reviewInbox;
 	internal int ExitCode { get; private set; }
 
 	internal PortalWindow(Uri origin, string storage, string icon, Uri? launch)
@@ -53,6 +55,7 @@ internal sealed class PortalWindow : Form
 					if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var u) && u.GetLeftPart(UriPartial.Authority) == _origin.GetLeftPart(UriPartial.Authority)) return;
 					e.Cancel = true; if (e.IsUserInitiated) Browse(e.Uri);
 				};
+				web.NavigationCompleted += async (_, e) => { if (e.IsSuccess) await ReviewWhenReadyAsync(); };
 				web.Navigate((launch ?? _origin).AbsoluteUri);
 				_ready = true; Console.WriteLine("ready");
 				if (_closeBeforeReady) Close();
@@ -98,9 +101,22 @@ internal sealed class PortalWindow : Form
 			var line = await Task.Run(Console.ReadLine);
 			if (IsDisposed) return;
 			if (line is null or "closed") { Finish(); return; }
-			if (line == "focus") { if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; Activate(); }
+			if (line is "focus" or "inbox")
+			{
+				if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+				Activate();
+				if (line == "inbox") { _reviewInbox = true; await ReviewWhenReadyAsync(); }
+			}
 			else if (line.StartsWith("prompt ") && _asking && JsonSerializer.Deserialize<DesktopCloseOptions>(line[7..]) is { } offer) Prompt(offer);
 		}
+	}
+	private async Task ReviewWhenReadyAsync()
+	{
+		if (!_reviewInbox || _view.CoreWebView2 is not { } web || !Uri.TryCreate(web.Source, UriKind.Absolute, out var u) ||
+		    u.GetLeftPart(UriPartial.Authority) != _origin.GetLeftPart(UriPartial.Authority) || u.AbsolutePath != "/") return;
+		// Only navigate the top-level dashboard. A click cannot authorize or start a sign-in.
+		_reviewInbox = false;
+		try { await web.ExecuteScriptAsync("location.hash = 'authentication-inbox'"); } catch (Exception) when (IsDisposed || Disposing) { }
 	}
 	private void Prompt(DesktopCloseOptions offer)
 	{
