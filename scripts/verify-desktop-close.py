@@ -138,7 +138,7 @@ def choose(window, action, original_host=True, legacy=False, background=True, co
         until(lambda: not find('Force stop Orchestra'), 'force confirmation dismissed')
 
 
-def verify(tool, background, actionview=None, playwright=None, legacy_tool=None, force=False):
+def verify(tool, background, actionview=None, playwright=None, legacy_tool=None, force=False, inbox_alerts=False):
     tmp = Path(os.environ['LOCALAPPDATA'], 'Temp', 'opencode')
     with tempfile.TemporaryDirectory(prefix='orchestra-close-', dir=tmp if tmp.is_dir() else None) as root:
         root = Path(root)
@@ -200,17 +200,26 @@ def verify(tool, background, actionview=None, playwright=None, legacy_tool=None,
                 assert tracker['ownerPid'] == fg.pid
             launch()
             assert main_windows() == [window], 'a second open should focus the first window'
-            verify_view('select')
+            verify_view('select-alerts' if inbox_alerts else 'select')
+            if inbox_alerts:
+                # Windows resolves the same fixed URI as the toast body; never pass a request or credential.
+                scheme = 'orchestra-inbox-' + hashlib.sha256(str(cfg).upper().encode()).hexdigest()[:16]
+                os.startfile(scheme + ':review')
+                verify_view('review')
+                assert main_windows() == [window], 'notification must reuse the existing window'
             mode = dict(legacy=bool(legacy_tool), background=background)
             choose(window, 'Cancel', **mode)
             assert main_windows() == [window], 'Cancel must preserve the same window'
             choose(window, 'Disconnect', **mode)
             until(lambda: not main_windows(), 'window disconnected')
             assert json.loads(urlopen(url+'/api/status', timeout=3).read())['status'] == 'running'
-            launch()
+            if inbox_alerts:
+                # Re-enter the registered command with the fixture-only WebView instrumentation.
+                subprocess.run([*tool, '__review-inbox', cfg], env=env, cwd=root, check=True, timeout=40)
+            else: launch()
             window = until(lambda: next(iter(main_windows()), None), 'reopened desktop window')
             assert json.loads((root/'.orchestra.pids.json').read_text()) == tracker
-            verify_view('restored')
+            verify_view('review' if inbox_alerts else 'restored')
             held = []
             if force:
                 choose(window, 'Force stop…', confirm='Cancel', **mode)
@@ -252,6 +261,9 @@ def verify(tool, background, actionview=None, playwright=None, legacy_tool=None,
                 subprocess.run(['taskkill', '/pid', str(fg.pid), '/t', '/f'], capture_output=True)
             if background:
                 launch('--stop')
+            if inbox_alerts:
+                toolpath = Path(tool[-1]); payload = toolpath.parent if toolpath.suffix == '.dll' else next(toolpath.parent.glob('.store/orchestra/*/orchestra/*/tools/net10.0/any'))
+                subprocess.run(['pwsh','-NoProfile','-File',Path(__file__).with_name('verify-inbox-toast.ps1'),'-Payload',payload,'-FixtureConfig',cfg],check=True,timeout=15)
             for _ in range(60):
                 try:
                     if profile.exists(): shutil.rmtree(profile)
@@ -265,12 +277,14 @@ if __name__ == '__main__':
     parser.add_argument('tool', type=Path)
     parser.add_argument('--actionview', type=Path)
     parser.add_argument('--playwright', type=Path)
+    parser.add_argument('--inbox-alerts', action='store_true', help='Exercise Windows Notification Center and review-only activation in the isolated desktop fixture')
     parser.add_argument('--legacy-tool', type=Path, help='Optional released 0.16.0 Orchestra.Cli.dll, for a real rolling-upgrade test')
     args = parser.parse_args()
     if bool(args.actionview) != bool(args.playwright): parser.error('Pass both --actionview and --playwright, or neither')
     path = args.tool.resolve(strict=True)
     exe = (['dotnet'] if path.suffix.lower() == '.dll' else []) + [str(path)]
-    verify(exe, True, args.actionview.resolve(strict=True) if args.actionview else None, args.playwright.resolve(strict=True) if args.playwright else None)
+    if args.inbox_alerts and not args.playwright: parser.error('Inbox alerts require ActionView and Playwright')
+    verify(exe, True, args.actionview.resolve(strict=True) if args.actionview else None, args.playwright.resolve(strict=True) if args.playwright else None, inbox_alerts=args.inbox_alerts)
     verify(exe, False)
     verify(exe, True, force=True)
     if args.legacy_tool:

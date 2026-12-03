@@ -1,5 +1,11 @@
 # Managed MCP authentication: evidence and implementation checkpoints
 
+## Inbox presentation and desktop delivery (0.19.1)
+
+The 0.19.0 checkbox was transient React state: reloading disabled delivery even with browser permission granted. Closing the window also removed the only local notification poller. Windows desktop alerts now subscribe to the host's coalesced inbox events and persist opt-in beside the journal. Activating an alert uses a fixed per-profile command with no URI arguments and only opens a connected inbox for an already-running host.
+
+The Windows fixture found that a first-time unpackaged sender can return `ERROR_NOT_FOUND` when queried for its notification setting before the first toast. Verification independently reads the resulting test toast from Windows Notification Center, exercises its registered review URI from an existing ActionView window, then reopens the inbox after disconnect. Run `scripts/verify-portal-package.ps1` with `-VerifyDesktopWindow -VerifyInboxAlerts -ActionViewDll <dll> -PlaywrightModule <module>` on an interactive Windows desktop. The test removes its fixture-specific toast and registry entries. Browser tests cover separate approval actions, grouped sign-in, failure diagnostics and rule revocation. A fixture-only screenshot can be generated with `node scripts/preview-auth-inbox.mjs <playwright-module> <output> [wwwroot]`.
+
 ## Findings that determined the design
 
 - Incident evidence: the global definition was remote, but initial tool-discovery probes exceeded

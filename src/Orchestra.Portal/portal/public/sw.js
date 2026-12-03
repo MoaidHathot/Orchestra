@@ -1,4 +1,14 @@
 // Never cache workflow data, credentials, API requests, mutations, or companion pages.
+self.addEventListener('notificationclick', event => {
+  if (!event.notification.tag.startsWith('orchestra-auth-')) return;
+  event.notification.close();
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const dashboard = windows.find(client => new URL(client.url).origin === self.location.origin && new URL(client.url).pathname === '/');
+    if (dashboard) { await dashboard.focus(); dashboard.postMessage('orchestra:review-inbox'); }
+    else await self.clients.openWindow('/#authentication-inbox');
+  })());
+});
 // Only supply a recovery message when the installed app cannot reach its own start URL.
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);

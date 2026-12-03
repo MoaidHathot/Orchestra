@@ -34,10 +34,17 @@ authentication for a waiting request. An Orchestra approval is not Entra consent
    `mcpPurpose` is operator-facing text, not a template. Don't put secrets, work-item contents
    or prompts in it. If omitted, the audit identifies the step's declared connection requirement.
 
-3. Optionally set `ORCHESTRA_AUTH_INBOX_WEBHOOK` to an operator-controlled HTTPS receiver on
-   an independent notification channel. Start the updated Portal on loopback. Open **Authentication
-   inbox**, then start the pilot. Desktop notifications are opt-in
-   and need an open Portal tab. The webhook and structured host log work without a tab.
+3. Open **Authentication inbox → Desktop alerts → Enable desktop alerts**. Enabling sends a test; use **Send test** to check delivery later. On an interactive Windows 10 (2004 or later) or Windows 11 desktop, the installed Orchestra host delivers alerts and remembers your preference. You can minimize or disconnect the window. Keep the host running. Selecting a notification opens the matching inbox, including when you were viewing a companion tab.
+
+   If there is no banner, check **Windows Notification Center** (`Win+N` on Windows 11), **Settings → System → Notifications → Orchestra**, and **Do not disturb**. On hosts without the Windows sender, the inbox offers browser notifications where supported. Allow notifications for the site and leave a dashboard tab open. Browser preferences are local to the browser and site.
+
+   Optionally set `ORCHESTRA_AUTH_INBOX_WEBHOOK` to an operator-controlled HTTPS receiver. This independent channel and the structured host log also work without a tab.
+
+## Reading the inbox
+
+- **Pending** shows requests that currently need a decision or sign-in. Each card identifies the workflow, step, run, account, purpose, tools and delegated scopes. A badge beside the dashboard’s inbox button shows the number still waiting.
+- **Saved rules** shows which workflow step may use which service, which account it uses, and when its rule expires. Expand **Request details** for exact tools and identifiers. **Revoke** removes the saved rule.
+- **Activity** groups the events on each page by request and labels outcomes in plain language. Expand a row for its timeline, diagnostic code and correlation ID. Routine token activity has its own disclosure. Use **Older events** for earlier entries.
 
 ## Decisions and failures
 
@@ -95,7 +102,7 @@ in `orchestra.mcp.json`. This prevents host startup from launching it just to li
 Using that backend later can still open its own sign-in; use managed Entra connections when
 authentication must wait for an explicit inbox action.
 
-Notifications contain only the request ID, status, server, workflow, run and step, never a token,
+Desktop alerts use generic approval, sign-in or failure text. Windows uses a per-profile sender and a fixed review-only activation. The HTTPS webhook contains only the request ID, status, server, workflow, run and step, never a token,
 prompt, callback URL or approval link. Equal failures on a connection are coalesced for two minutes;
 each request still has its own audit entry. Webhook delivery is best-effort, with bounded buffering
 and no redirects; failed delivery is logged. The journal remains the authoritative record.

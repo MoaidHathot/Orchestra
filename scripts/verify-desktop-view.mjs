@@ -15,7 +15,7 @@ page.on('requestfailed', r => diagnostics.push(`${r.method()} ${r.url()} ${r.fai
 page.on('console', m => { if (m.type() === 'error') diagnostics.push(m.text()); });
 try {
   await tab.waitFor({ timeout: 10000 });
-  if (mode === 'select') {
+  if (mode === 'select' || mode === 'select-alerts') {
     const { version } = await (await page.request.get(portal + '/api/status')).json();
     const wordmark = page.getByRole('navigation', { name: 'Workspace navigation' });
     await wordmark.getByText('v' + version, { exact: true }).waitFor();
@@ -27,8 +27,20 @@ try {
     const inbox = page.getByRole('dialog', { name: 'Authentication inbox' });
     await inbox.getByText('No pending requests.').waitFor({ timeout: 8000 });
     assert.equal(await inbox.locator('input[type=password]').count(), 0);
+    if (mode === 'select-alerts') {
+      await inbox.locator('.inbox-alert-settings > summary').click();
+      await inbox.getByRole('button',{name:'Enable desktop alerts'}).click();
+      await inbox.getByText('Test sent. Check Windows Notification Center;', {exact:false}).waitFor();
+    }
     await inbox.getByRole('button', { name: 'Close authentication inbox' }).click();
     await Promise.all([page.waitForResponse(r => r.url().startsWith(board + '/hubs/entries/negotiate') && r.ok(), { timeout: 12000 }), tab.click()]);
+  }
+  if (mode === 'review') {
+    const inbox = page.getByRole('dialog',{name:'Authentication inbox'});
+    await inbox.getByText('No pending requests.').waitFor({timeout:10000});
+    assert.equal(await page.getByRole('tab',{name:'Dashboard',exact:true}).getAttribute('aria-selected'),'true');
+    await inbox.getByRole('button',{name:'Close authentication inbox'}).click();
+    await tab.click();
   }
   await page.frameLocator('iframe[title="ActionView"]').locator('#root > *').first().waitFor({ timeout: 10000 });
   assert.equal(await tab.getAttribute('aria-selected'), 'true');

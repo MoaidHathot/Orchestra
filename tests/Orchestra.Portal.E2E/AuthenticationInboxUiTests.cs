@@ -56,6 +56,8 @@ public class AuthenticationInboxUiTests
 				new() { OrchestrationInfo = new("pr-review", "1", $"run-{n}", DateTimeOffset.UtcNow), DefinitionHash = review.DefinitionHash }, cts.Token)).ToArray();
 			inbox.Snapshot().Pending.Should().HaveCount(4); inbox.LatestNotice.Sequence.Should().Be(1); agent.Starts.Should().Be(0);
 			(await http.GetAsync("/api/auth-inbox")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+			(await http.GetAsync("/api/auth-inbox/attention")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+			(await http.PostAsync("/api/auth-inbox/notifications/test", null)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
 			using (var crossOrigin = new HttpRequestMessage(HttpMethod.Post, $"/api/auth-inbox/{inbox.Snapshot().Pending[0].Id}/decision"))
 			{
 				crossOrigin.Headers.Add("Origin", "https://unrelated.example.test");
@@ -66,6 +68,7 @@ public class AuthenticationInboxUiTests
 			await page.GetByRole(AriaRole.Button, new() { Name = "Authentication inbox", Exact = false }).ClickAsync();
 			var dialog = page.GetByRole(AriaRole.Dialog, new() { Name = "Authentication inbox" });
 			(await dialog.Locator("input[type=password]").CountAsync()).Should().Be(0);
+			await dialog.GetByRole(AriaRole.Tab, new() { Name = "Pending 4" }).WaitForAsync();
 			await dialog.GetByText("Find related review discussions", new() { Exact = true }).First.WaitForAsync();
 			(await dialog.GetByRole(AriaRole.Button, new() { Name = "Allow once" }).CountAsync()).Should().Be(4);
 			await dialog.GetByRole(AriaRole.Button, new() { Name = "Remember for this step", Exact = false }).First.ClickAsync();
@@ -86,10 +89,17 @@ public class AuthenticationInboxUiTests
 			var refused = await executor.ExecuteAsync((PromptOrchestrationStep)review.Steps[0],
 				new() { OrchestrationInfo = new("pr-review", "1", "run-refused", DateTimeOffset.UtcNow), DefinitionHash = review.DefinitionHash }, cts.Token);
 			refused.ErrorCategory.Should().Be(StepErrorCategory.McpAdmission); agent.Starts.Should().Be(8); factory.Identity.Interactions.Should().Be(1);
-			await dialog.GetByText("Latest notification: PolicyBlocked", new() { Exact = true }).WaitForAsync();
-			await dialog.Locator("summary").Filter(new() { HasText = "PolicyBlocked" }).First.ClickAsync();
-			await dialog.GetByText("AADSTS53003", new() { Exact = true }).WaitForAsync();
-			await dialog.GetByRole(AriaRole.Button, new() { Name = "Revoke" }).ClickAsync();
+			await dialog.GetByText("Blocked by policy", new() { Exact = true }).WaitForAsync();
+			await dialog.GetByRole(AriaRole.Tab, new() { Name = "Activity" }).ClickAsync();
+			await dialog.Locator("summary").Filter(new() { HasText = "Blocked by policy" }).First.ClickAsync();
+			await dialog.Locator(".inbox-audit[open] p code").Filter(new() { HasText = "AADSTS53003" }).WaitForAsync();
+			await page.SetViewportSizeAsync(360,780);
+			await dialog.GetByRole(AriaRole.Tab, new() { Name = "Saved rules 1" }).ClickAsync();
+			(await dialog.GetByText("resource/read", new() { Exact=true }).IsVisibleAsync()).Should().BeFalse();
+			await dialog.GetByText("Request details", new() { Exact=true }).ClickAsync();
+			await dialog.GetByText("resource/read", new() { Exact=true }).WaitForAsync();
+			(await dialog.EvaluateAsync<bool>("el => el.scrollWidth <= el.clientWidth + 1")).Should().BeTrue();
+			await dialog.GetByRole(AriaRole.Button, new() { Name = "Revoke rule for pr-review, workiq-context" }).ClickAsync();
 			await dialog.GetByText("No saved rules.").WaitForAsync();
 		}
 		finally { await OnboardingUiTests.DeleteDirectoryAsync(dir); }

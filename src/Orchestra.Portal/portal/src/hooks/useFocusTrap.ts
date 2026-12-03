@@ -91,6 +91,7 @@ export function getFocusableElements(container: HTMLElement): HTMLElement[] {
     'textarea:not([disabled])',
     'input:not([disabled]):not([type="hidden"])',
     'select:not([disabled])',
+    'details > summary:first-of-type',
     '[tabindex]:not([tabindex="-1"])',
   ].join(', ');
 

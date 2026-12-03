@@ -5,7 +5,8 @@ param(
   [string]$ActionViewDll,
   [string]$PlaywrightModule,
   [string]$LegacyDesktopTool,
-  [switch]$VerifyDesktopWindow
+  [switch]$VerifyDesktopWindow,
+  [switch]$VerifyInboxAlerts
 )
 
 $ErrorActionPreference = 'Stop'
@@ -113,7 +114,7 @@ try {
   $tool = Join-Path $tools $(if ($IsWindows) { 'orchestra.exe' } else { 'orchestra' })
   $reported = (Invoke-Checked $tool @('--version') 'version').Trim()
   $payload = Join-Path $tools ".store/orchestra/$Version/orchestra/$Version/tools/net10.0/any"
-  foreach ($asset in @('windows/Orchestra.Desktop.Windows.dll', 'windows/Orchestra.Desktop.Windows.runtimeconfig.json', 'windows/Microsoft.Web.WebView2.WinForms.dll', 'windows/runtimes/win-x64/native/WebView2Loader.dll', 'windows/runtimes/win-arm64/native/WebView2Loader.dll', 'linux.py', 'mac.js')) {
+  foreach ($asset in @('windows/Orchestra.Desktop.Windows.dll', 'windows/Orchestra.Desktop.Windows.runtimeconfig.json', 'windows/Microsoft.Web.WebView2.WinForms.dll', 'windows/Microsoft.Windows.SDK.NET.dll', 'windows/WinRT.Runtime.dll', 'windows/runtimes/win-x64/native/WebView2Loader.dll', 'windows/runtimes/win-arm64/native/WebView2Loader.dll', 'linux.py', 'mac.js')) {
     if (-not (Test-Path -LiteralPath (Join-Path $payload "desktop/$asset"))) { throw "Package is missing desktop/$asset" }
   }
   foreach ($file in @('wwwroot/index.html', 'wwwroot/manifest.webmanifest', 'wwwroot/sw.js', 'wwwroot/icons/orchestra.svg', 'wwwroot/icons/orchestra-192.png', 'wwwroot/icons/orchestra-512.png', 'wwwroot/icons/orchestra-maskable-512.png', 'wwwroot/icons/orchestra-touch-180.png', 'wwwroot/icons/orchestra.ico', 'wwwroot/icons/orchestra.icns', 'schemas/orchestration.schema.json', 'templates/smoke-test.yaml', 'skills/orchestration-authoring/SKILL.md', 'builtins/create-orchestration.json', 'builtins/configure-orchestra.json')) {
@@ -169,10 +170,12 @@ try {
     $desktopArgs = @('-u', (Join-Path $PSScriptRoot 'verify-desktop-close.py'), $tool)
     if ($ActionViewDll -and $PlaywrightModule) { $desktopArgs += @('--actionview', $ActionViewDll, '--playwright', $PlaywrightModule) }
     if ($LegacyDesktopTool) { $desktopArgs += @('--legacy-tool', [IO.Path]::GetFullPath($LegacyDesktopTool)) }
+    if ($VerifyInboxAlerts) { $desktopArgs += '--inbox-alerts' }
     Invoke-Checked 'python' $desktopArgs 'desktop-close' | Out-Null
   }
   $result = @{ packageVersion = $Version; assemblyVersion = $reported; assemblies = $hashes; freshProfile = $true; demo = $true; bundledAssets = $true; durableWorkflow = $true; settingsRestart = $true; assistantRefresh = $true; history = $true; launcher = $launcher }
   if ($VerifyDesktopWindow) { $result.desktopClose = @{ foreground = $true; background = $true; cancel = $true; disconnect = $true; gracefulStop = $true; confirmedForceStop = $true; legacyUpgrade = [bool]$LegacyDesktopTool; actionViewInWebView2 = [bool]($ActionViewDll -and $PlaywrightModule) } }
+  if ($VerifyDesktopWindow -and $VerifyInboxAlerts) { $result.windowsInboxAlerts = $true }
   $json = $result | ConvertTo-Json -Depth 8
   [IO.File]::WriteAllText((Join-Path $evidence 'verification.json'), $json.ReplaceLineEndings("`n") + "`n")
   $json

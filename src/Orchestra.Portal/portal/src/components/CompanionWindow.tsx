@@ -59,6 +59,16 @@ export default function CompanionWindow({ children }: { children: React.ReactNod
     setSelected(id); if (id !== null) setVisited(old => new Set(old).add(id));
     try { if (id === null) localStorage.removeItem(storageKey); else localStorage.setItem(storageKey, id); } catch { /* Storage is optional. */ }
   };
+  useEffect(() => {
+    const review = () => {
+      if (location.hash !== '#authentication-inbox') return;
+      choose(null); history.replaceState(history.state, '', location.pathname + location.search);
+      window.dispatchEvent(new Event('orchestra:review-inbox'));
+    };
+    const fromWorker = (e: MessageEvent) => { if (e.data === 'orchestra:review-inbox') location.hash = 'authentication-inbox'; };
+    window.addEventListener('hashchange',review); navigator.serviceWorker?.addEventListener('message',fromWorker); review();
+    return () => { window.removeEventListener('hashchange',review); navigator.serviceWorker?.removeEventListener('message',fromWorker); };
+  }, []);
   const tabs = [null, ...apps.filter(canEmbed).map(a => a.id)];
   const domId = (id: string | null) => id === null ? 'dashboard' : `service-${encodeURIComponent(id)}`;
   const tab = (id: string | null, title: string) => <button key={domId(id)} role="tab" type="button"
