@@ -92,6 +92,18 @@
 	letter-spacing: -0.02em;
 	color: var(--text);
 }
+.inbox-pairing {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 10px;
+	margin: 14px 0;
+}
+.inbox-pairing input {
+	width: 10ch;
+	font: inherit;
+	font-variant-numeric: tabular-nums;
+}
 .inbox-modal p {
 	margin: 4px 0 0;
 	text-align: left;

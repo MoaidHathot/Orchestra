@@ -65,6 +65,7 @@ export function useInboxAlerts(session: string | null, open: boolean, revision =
 	const [notice, setNotice] = useState('');
 	const [pendingCount, setPendingCount] = useState(0);
 	const [waits, setWaits] = useState<InboxRunWait[]>(noWaits);
+	const [terminalPairing, setTerminalPairing] = useState<boolean | null>(null);
 	const [feedback, setFeedback] = useState('');
 	const [settingsUnavailable, setSettingsUnavailable] = useState(false);
 	const [working, setWorking] = useState(false);
@@ -145,6 +146,7 @@ export function useInboxAlerts(session: string | null, open: boolean, revision =
 				);
 				if (c.signal.aborted) return;
 				if (!res.ok) {
+					setTerminalPairing(false);
 					clearAttention();
 					if (session && res.status === 401) onExpired?.();
 					return;
@@ -152,10 +154,12 @@ export function useInboxAlerts(session: string | null, open: boolean, revision =
 				const value = (await res.json()) as {
 					instance: string;
 					pendingCount?: number;
+					terminalPairing?: boolean;
 					waits?: InboxRunWait[];
 					notices: { sequence: number; state: string }[];
 				};
 				if (c.signal.aborted) return;
+				setTerminalPairing(value.terminalPairing === true);
 				setPendingCount(value.pendingCount ?? 0);
 				const next = session && value.waits?.length ? value.waits : noWaits;
 				setWaits(previous => previous.length === next.length && previous.every((w, i) =>
@@ -189,7 +193,7 @@ export function useInboxAlerts(session: string | null, open: boolean, revision =
 					/* optional storage */
 				}
 			} catch {
-				if (!c.signal.aborted) clearAttention();
+				if (!c.signal.aborted) { clearAttention(); setTerminalPairing(false); }
 			} finally {
 				if (!c.signal.aborted) timer = setTimeout(read, 3000);
 			}
@@ -262,6 +266,7 @@ export function useInboxAlerts(session: string | null, open: boolean, revision =
 	return {
 		notice,
 		pendingCount,
+		terminalPairing,
 		waits: session ? waits : noWaits,
 		clearNotice: () => setNotice(''),
 		enabled,

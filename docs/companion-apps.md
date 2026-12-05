@@ -36,8 +36,9 @@ for the verified original process. A window whose original host exited cannot st
 On the command line, `open --stop` retains its existing **background-only** behavior.
 
 Open **Authentication inbox** directly in this window. The desktop launcher (and `open --browser`)
-connects your local user session automatically. Microsoft sign-in and workflow approvals still
-happen only when you choose them in the inbox.
+connects your local user session automatically. If you open a foreground `orchestra portal` by URL,
+choose **Show code in terminal** in the inbox to connect that tab. Microsoft sign-in and workflow
+approvals still happen only when you choose them in the inbox.
 
 ## Put ActionView (or another dashboard) in a tab
 

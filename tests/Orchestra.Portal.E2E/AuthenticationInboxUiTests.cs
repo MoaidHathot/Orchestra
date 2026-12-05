@@ -35,9 +35,10 @@ public class AuthenticationInboxUiTests
 			var inbox = factory.Services.GetRequiredService<AuthenticationInbox>();
 			var profile = new PortalProfile(Path.Combine(dir, "orchestra.json"), Path.Combine(dir, "local"));
 			await using var instance = new PortalInstance();
-			instance.Claim(profile, false, factory.Services.GetRequiredService<IHostApplicationLifetime>(), () => 0, inbox);
+			var terminal = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+			instance.Claim(profile, false, factory.Services.GetRequiredService<IHostApplicationLifetime>(), () => 0, inbox,
+				(origin, code) => { origin.Should().Be(http.BaseAddress!.GetLeftPart(UriPartial.Authority)); terminal.SetResult(code); });
 			instance.Ready([http.BaseAddress!.ToString()]);
-			var launch = (await profile.LaunchPageAsync((await profile.ContactAsync(false, default))!, default))!;
 			var servers = OrchestrationParser.ParseMcps("""{"mcps":[{"name":"workiq","type":"remote","endpoint":"https://work.example.test/mcp","allowedTools":["ask"],"auth":{"approvalInbox":true,"type":"entra","clientId":"10000000-0000-0000-0000-000000000001","tenantId":"11111111-2222-3333-4444-555555555555","scopes":["resource/read"]}}]}""");
 			await factory.Services.GetRequiredService<McpManager>().InitializeAsync(servers);
 			var registry = factory.Services.GetRequiredService<OrchestrationRegistry>();
@@ -53,17 +54,30 @@ public class AuthenticationInboxUiTests
 				(await http.GetAsync($"/api/auth-inbox/runs/{first.ExecutionId}/pending")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
 				using var pw = await Playwright.CreateAsync();
 				await using var browser = await pw.Chromium.LaunchAsync(new() { Headless = true });
-				var plain = await browser.NewPageAsync();
-				await plain.GotoAsync(http.BaseAddress.ToString());
-				var plainCard = plain.Locator(".orch-card").Filter(new() { HasText = first.ExecutionId });
+				var page = await browser.NewPageAsync();
+				await page.GotoAsync(http.BaseAddress.ToString());
+				var plainCard = page.Locator(".orch-card").Filter(new() { HasText = first.ExecutionId });
 				await plainCard.GetByText("Checking MCP access").WaitForAsync();
 				await plainCard.GetByRole(AriaRole.Button, new() { Name = "Open authentication inbox" }).ClickAsync();
-				await plain.GetByRole(AriaRole.Heading, new() { Name = "Open a connected window" }).WaitForAsync();
-				await plain.CloseAsync();
-
-				var page = await browser.NewPageAsync();
-				await page.GotoAsync(new Uri(launch).AbsoluteUri, new() { WaitUntil = WaitUntilState.Commit });
-				await page.WaitForURLAsync(http.BaseAddress.ToString());
+				using var foreignRequest = new HttpRequestMessage(HttpMethod.Post, "/api/auth-inbox/pairing");
+				foreignRequest.Headers.Add("Origin", "http://localhost:5180");
+				(await http.SendAsync(foreignRequest)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+				terminal.Task.IsCompleted.Should().BeFalse();
+				var pairing = await page.RunAndWaitForResponseAsync(
+					() => page.GetByRole(AriaRole.Button, new() { Name = "Show code in terminal" }).ClickAsync(),
+					r => r.Url.EndsWith("/api/auth-inbox/pairing", StringComparison.Ordinal));
+				using var response = System.Text.Json.JsonDocument.Parse(await pairing.BodyAsync());
+				response.RootElement.EnumerateObject().Select(p => p.Name).Should().Equal("requestId");
+				(await http.GetAsync("/api/auth-inbox")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+				var code = await terminal.Task.WaitAsync(cts.Token);
+				var input = page.GetByLabel("Connection code");
+				await input.FillAsync((code[0] == '0' ? '1' : '0') + code[1..]);
+				await page.GetByRole(AriaRole.Button, new() { Name = "Connect tab" }).ClickAsync();
+				await page.GetByRole(AriaRole.Alert).Filter(new() { HasText = "incorrect or expired" }).WaitForAsync();
+				await input.FillAsync(code);
+				await page.GetByRole(AriaRole.Button, new() { Name = "Connect tab" }).ClickAsync();
+				await page.GetByRole(AriaRole.Button, new() { Name = "Sign in to workiq" }).WaitForAsync();
+				await page.ReloadAsync(); // same tab keeps its reviewer session
 				var card = page.Locator(".orch-card").Filter(new() { HasText = first.ExecutionId });
 				await card.GetByText("Sign-in needed", new() { Exact = true }).WaitForAsync();
 				await card.GetByRole(AriaRole.Button, new() { Name = "Open access-fixture" }).ClickAsync();
@@ -112,6 +126,10 @@ public class AuthenticationInboxUiTests
 			instance.Claim(profile, false, factory.Services.GetRequiredService<IHostApplicationLifetime>(), () => 0, inbox);
 			instance.Ready([http.BaseAddress!.ToString()]);
 			var host = (await profile.ContactAsync(false, default))!;
+			// A host without a terminal still supports launch handoffs, never anonymous pairing.
+			using var unavailable = new HttpRequestMessage(HttpMethod.Post, "/api/auth-inbox/pairing");
+			unavailable.Headers.Add("Origin", http.BaseAddress.GetLeftPart(UriPartial.Authority));
+			(await http.SendAsync(unavailable)).StatusCode.Should().Be(HttpStatusCode.NotFound);
 			var launch = (await profile.LaunchPageAsync(host, default))!;
 			using var pw = await Playwright.CreateAsync();
 			await using var browser = await pw.Chromium.LaunchAsync(new() { Headless = true });

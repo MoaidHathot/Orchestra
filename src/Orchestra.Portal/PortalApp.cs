@@ -108,7 +108,10 @@ internal static class PortalApp
 		if (background || !app.Environment.IsEnvironment("Testing"))
 		{
 			var executions = app.Services.GetRequiredService<System.Collections.Concurrent.ConcurrentDictionary<string, CancellationTokenSource>>();
-			instance.Claim(PortalProfile.Current(), background, app.Lifetime, () => executions.Count, app.Services.GetRequiredService<Orchestra.Host.Mcp.AuthenticationInbox>());
+			instance.Claim(PortalProfile.Current(), background, app.Lifetime, () => executions.Count, app.Services.GetRequiredService<Orchestra.Host.Mcp.AuthenticationInbox>(),
+				!background && Environment.UserInteractive && !Console.IsErrorRedirected
+					? (origin, code) => Console.Error.WriteLine($"Orchestra inbox connection code for {origin}: {code} (valid for 2 minutes). Enter it only in the tab where you requested it.")
+					: null);
 		}
 
 		await app.Services.InitializeOrchestraHostAsync();

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -7,8 +8,17 @@ namespace Orchestra.Host.Mcp;
 internal sealed class LocalInboxSessions(TimeProvider clock)
 {
 	private sealed record Entry(string Origin, DateTimeOffset At);
+	private sealed record Pairing(string Origin, DateTimeOffset At, byte[] CodeHash)
+	{
+		public int AttemptsLeft { get; set; } = 5;
+	}
 	private readonly Lock _sync = new();
 	private readonly Dictionary<string, Entry> _tickets = [], _sessions = [];
+	private readonly Dictionary<string, Pairing> _pairings = [];
+	private DateTimeOffset? _lastPairing;
+	// Set only for a foreground Portal with an attached terminal. Codes must never enter the host log.
+	internal Action<string, string>? ShowTerminalCode { private get; set; }
+	internal bool CanPairInTerminal => ShowTerminalCode is not null;
 	internal static readonly TimeSpan HandoffLifetime = TimeSpan.FromMinutes(2);
 	private const int Limit = 256;
 	private static string NewSecret() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
@@ -37,9 +47,51 @@ internal sealed class LocalInboxSessions(TimeProvider clock)
 			if (!_tickets.TryGetValue(key, out var item) || item.Origin != origin) return null;
 			_tickets.Remove(key);
 			if (now - item.At >= HandoffLifetime) return null;
-			MakeRoom(_sessions);
-			var session = NewSecret(); _sessions.Add(Hash(session), new(origin, now)); return session;
+			return NewSession(origin, now);
 		}
+	}
+
+	// The browser gets the request ID; only the terminal gets its code. Neither alone grants access.
+	public string? BeginPairing(string origin)
+	{
+		if (ShowTerminalCode is not { } show) return null;
+		var now = clock.GetUtcNow();
+		var id = NewSecret();
+		var code = RandomNumberGenerator.GetInt32(100_000_000).ToString("D8", CultureInfo.InvariantCulture);
+		lock (_sync)
+		{
+			foreach (var key in _pairings.Where(p => now - p.Value.At >= HandoffLifetime).Select(p => p.Key).ToArray()) _pairings.Remove(key);
+			if (_pairings.Count >= 5 || (_lastPairing is { } last && now - last < TimeSpan.FromSeconds(5))) return null;
+			_pairings.Add(id, new(origin, now, SHA256.HashData(Encoding.ASCII.GetBytes(code))));
+			_lastPairing = now;
+		}
+		show(origin, code);
+		return id;
+	}
+
+	public string? CompletePairing(string? id, string? code, string origin)
+	{
+		if (!CanPairInTerminal || !Valid(id) || code is not { Length: 8 } || !code.All(char.IsAsciiDigit)) return null;
+		lock (_sync)
+		{
+			var now = clock.GetUtcNow();
+			if (!_pairings.TryGetValue(id!, out var pairing) || pairing.Origin != origin) return null;
+			if (now - pairing.At >= HandoffLifetime) { _pairings.Remove(id!); return null; }
+			if (!CryptographicOperations.FixedTimeEquals(pairing.CodeHash, SHA256.HashData(Encoding.ASCII.GetBytes(code))))
+			{
+				if (--pairing.AttemptsLeft == 0) _pairings.Remove(id!);
+				return null;
+			}
+			_pairings.Remove(id!);
+			return NewSession(origin, now);
+		}
+	}
+
+	// Called under _sync for both OS-user handoffs.
+	private string NewSession(string origin, DateTimeOffset now)
+	{
+		MakeRoom(_sessions);
+		var session = NewSecret(); _sessions.Add(Hash(session), new(origin, now)); return session;
 	}
 	public string? Reviewer(string? session, string origin)
 	{

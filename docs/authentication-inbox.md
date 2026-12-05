@@ -13,9 +13,11 @@ authentication for a waiting request. An Orchestra approval is not Entra consent
 
 ## Pilot one step
 
-1. Open **Orchestra** from your desktop shortcut (`orchestra open`). For your default browser,
-   use `orchestra open --browser` or `orchestra portal --open`. Go to **Dashboard → Authentication
-   inbox**. Your local user session opens the inbox directly; there is no password to set or paste.
+1. Open **Dashboard → Authentication inbox**. With `orchestra open`, `orchestra open --browser`,
+   or `orchestra portal --open`, the launcher connects the window automatically. If you started
+   `orchestra portal` and browsed to its local URL yourself, select **Show code in terminal**,
+   then enter the eight-digit code from that Portal's terminal and select **Connect tab**.
+   The same pending requests, saved rules, and activity are available in either case.
 
 2. In the effective `orchestra.mcp.json`, set `auth.approvalInbox` to `true` on the **hosted**
    connection. Set an exact, case-sensitive `allowedTools` list, for example `["ask", "retrieve"]`.
@@ -42,7 +44,7 @@ authentication for a waiting request. An Orchestra approval is not Entra consent
 
 ## Reading the inbox
 
-- In a connected window, a running dashboard card shows **Sign-in needed** or **Approval needed**. Its execution view lists the affected steps and services and marks them **Waiting for access** in the graph and timeline. Choose **Review access** in either place to see and answer just that run’s pending requests. **Back to execution** returns to the same step; the run keeps streaming while you review. A plain browser tab shows **Checking MCP access** during setup and directs you to a connected window for review. Time spent waiting counts toward a configured step timeout.
+- In a connected window, a running dashboard card shows **Sign-in needed** or **Approval needed**. Its execution view lists the affected steps and services and marks them **Waiting for access** in the graph and timeline. Choose **Review access** in either place to see and answer just that run’s pending requests. **Back to execution** returns to the same step; the run keeps streaming while you review. A plain browser tab shows **Checking MCP access** until you connect it. Time spent waiting counts toward a configured step timeout.
 - **Pending** shows requests that currently need a decision or sign-in. Each card identifies the workflow, step, run, account, purpose, tools and delegated scopes. A badge beside the dashboard’s inbox button shows the number still waiting.
 - **Saved rules** shows which workflow step may use which service, which account it uses, and when its rule expires. Expand **Request details** for exact tools and identifiers. **Revoke** removes the saved rule.
 - **Activity** groups the events on each page by request and labels outcomes in plain language. Expand a row for its timeline, diagnostic code and correlation ID. Routine token activity has its own disclosure. Use **Older events** for earlier entries.
@@ -84,8 +86,10 @@ The launcher requests a one-use handoff over the current-user control pipe for t
 Portal. A private local page posts it to that loopback origin. The handoff expires in two minutes;
 no credential goes in a URL or command line. The resulting session stays in the tab's origin-scoped
 session storage. Closing the tab discards it; restarting the host invalidates it. A bare dashboard
-URL can display the dashboard but cannot approve requests: open a launcher-connected window to
-review them. Browser origins, loopback peers and hostnames are checked. The audit identifies the
+URL does not confer reviewer access. An interactive foreground Portal can pair that tab with a
+one-use code (two minutes, five attempts) printed only to its attached terminal. If error output
+is redirected or the host runs in the background, use `orchestra open --browser` to connect instead.
+Connecting a tab does not sign in to Microsoft or approve any workflow. Browser origins, loopback peers and hostnames are checked. The audit identifies the
 local session, not a verified Microsoft username. Use this on a trusted local machine; processes
 with the same OS user's unrestricted filesystem authority are not isolated from each other.
 

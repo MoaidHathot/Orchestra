@@ -14,6 +14,7 @@ import {
 	type Snapshot,
 } from './inboxPresentation';
 import { useInboxAlerts } from './inboxAlerts';
+import { InboxTabConnection } from './InboxTabConnection';
 import './AuthenticationInbox.css';
 
 const base = '/api/auth-inbox',
@@ -36,6 +37,10 @@ export function useAuthenticationInbox() {
 	const [view, setView] = useState<{ runId?: string } | null>(null);
 	const [session, setSession] = useState(localSession);
 	const [revision, setRevision] = useState(0);
+	const connect = useCallback((value: string) => {
+		try { sessionStorage.setItem(sessionKey, value); } catch { /* keep the session in this page if storage is unavailable */ }
+		setSession(value);
+	}, []);
 	const open = useCallback((runId?: string) => setView({ runId }), []);
 	const expire = useCallback(() => {
 		try { sessionStorage.removeItem(sessionKey); } catch { /* optional storage */ }
@@ -47,7 +52,7 @@ export function useAuthenticationInbox() {
 		window.addEventListener('orchestra:review-inbox', review);
 		return () => window.removeEventListener('orchestra:review-inbox', review);
 	}, [open]);
-	return { view, open, close: () => setView(null), session, expire, alerts, revision, refresh: () => setRevision(n => n + 1) };
+	return { view, open, close: () => setView(null), session, connect, expire, alerts, revision, refresh: () => setRevision(n => n + 1) };
 }
 
 export default function AuthenticationInbox({ inbox, fromExecution }: { inbox: ReturnType<typeof useAuthenticationInbox>; fromExecution?: boolean }) {
@@ -234,13 +239,7 @@ export default function AuthenticationInbox({ inbox, fromExecution }: { inbox: R
 								</button>
 							</header>
 							{!session ? (
-								<div className="inbox-content">
-									<h3>Open a connected window</h3>
-									<p>
-										Open Orchestra from its desktop shortcut to review requests. For a browser tab,
-										use <code>orchestra open --browser</code>.
-									</p>
-								</div>
+								<InboxTabConnection available={alerts.terminalPairing} onConnected={inbox.connect} />
 							) : runId ? (
 								<div className="inbox-content">
 									<h3>Access requests for this run</h3>

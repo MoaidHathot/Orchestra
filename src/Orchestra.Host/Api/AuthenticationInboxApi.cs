@@ -2,6 +2,7 @@ using System.Net;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 using Orchestra.Host.Mcp;
 
 namespace Orchestra.Host.Api;
@@ -10,6 +11,7 @@ public static class AuthenticationInboxApi
 {
 	public sealed record Response(string Group, string Decision);
 	public sealed record AlertPreference(bool Enabled);
+	public sealed record PairingAnswer(string RequestId, string Code);
 	private static readonly object Reviewer = new();
 	private static string Origin(HttpContext http) => $"{http.Request.Scheme}://{http.Request.Host}";
 	private static bool Local(HttpContext http)
@@ -51,7 +53,19 @@ public static class AuthenticationInboxApi
 			return await next(invocation);
 		});
 		// Only anonymous, non-identifying notice metadata is published to the dashboard.
-		group.MapGet("/notice", (AuthenticationInbox inbox, string? instance, long? after) => Results.Ok(new { inbox.Enabled, inbox.Instance, notices = inbox.NoticesSince(instance, after ?? 0) }));
+		group.MapGet("/notice", (AuthenticationInbox inbox, string? instance, long? after) => Results.Ok(new { inbox.Enabled, inbox.Instance, terminalPairing = inbox.Sessions.CanPairInTerminal, notices = inbox.NoticesSince(instance, after ?? 0) }));
+		var pairing = group.MapGroup("/pairing");
+		pairing.AddEndpointFilter(async (invocation, next) =>
+		{
+			var http = invocation.HttpContext;
+			if (http.Request.Headers.Origin.Count != 1 || http.Request.Headers.Origin != Origin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+			if (!http.RequestServices.GetRequiredService<AuthenticationInbox>().Sessions.CanPairInTerminal) return Results.NotFound();
+			return await next(invocation);
+		});
+		pairing.MapPost("", (HttpContext http, AuthenticationInbox inbox) =>
+			inbox.Sessions.BeginPairing(Origin(http)) is { } id ? Results.Ok(new { requestId = id }) : Results.StatusCode(StatusCodes.Status429TooManyRequests));
+		pairing.MapPost("/redeem", (PairingAnswer answer, HttpContext http, AuthenticationInbox inbox) =>
+			inbox.Sessions.CompletePairing(answer.RequestId, answer.Code, Origin(http)) is { } session ? Results.Ok(new { session }) : Results.Unauthorized());
 		var control = group.MapGroup("");
 		control.AddEndpointFilter(async (invocation, next) =>
 		{

@@ -124,11 +124,12 @@ internal sealed class PortalInstance : IAsyncDisposable
 	private Task? _server;
 	private InboxLaunchPages? _windows;
 	private volatile PortalInstanceInfo _info = new(Environment.ProcessId, "starting", null, false, Guid.NewGuid());
-	public void Claim(PortalProfile profile, bool background, IHostApplicationLifetime lifetime, Func<int> runningExecutions, Orchestra.Host.Mcp.AuthenticationInbox inbox)
+	public void Claim(PortalProfile profile, bool background, IHostApplicationLifetime lifetime, Func<int> runningExecutions, Orchestra.Host.Mcp.AuthenticationInbox inbox, Action<string, string>? showTerminalCode = null)
 	{
 		_owner = profile.TryLock("owner") ?? throw new InvalidOperationException("A Portal for this configuration is already running or starting. Use 'orchestra open' to reconnect.");
 		_windows = new(profile, inbox);
 		inbox.HasLocalLauncher = true;
+		inbox.Sessions.ShowTerminalCode = background ? null : showTerminalCode;
 		_info = _info with { Background = background, SupportsWindowSessions = true };
 		_server = ServeAsync(NewPipe(profile.PipeName), profile.PipeName, lifetime, runningExecutions);
 	}
