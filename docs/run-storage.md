@@ -127,7 +127,17 @@ The top-level fields are:
 |---|---|---|
 | `hookExecutions` | HookExecutionRecord[] | Lifecycle hook records (event, status, duration, content) |
 | `retriedFromRunId` | string? | Source run id when this run is a retry |
-| `retryMode` | string? | `"failed"`, `"all"`, or `"from-step:<name>"` |
+| `retryMode` | string? | `"failed"`, `"all"`, `"all-edited"`, or `"from-step:<name>"` |
+
+In the Portal, **Reused** means a successful step's saved output was carried into
+the retry. **Completed** means the step succeeded in this attempt; **Pending**
+means it hasn't run yet. The timeline lists all three, but only draws time bars
+for work in this attempt. Open the **Source** link to inspect the preceding run.
+
+In **Combined run output**, **Formatted** groups live output by step and agent.
+Each complete JSON object or array is indented and syntax-highlighted; click a
+source heading to collapse it. **Raw** shows the original stream in arrival order.
+Copy and download use that original text, including its whitespace and numeric IDs.
 
 ### Parent / nesting lineage
 | Field | Type | Purpose |
@@ -150,6 +160,9 @@ Each entry in `stepRecords` / `allStepRecords` is a serialized `StepRunRecord`
 ### Identification & timing
 - `stepName`, `status`, `startedAt`, `completedAt`, `duration` (computed)
 - `loopIteration` (null for non-loop steps; 0+ for iterations)
+- `restoredFromRunId` — for a successful result reused by a retry, the run it was
+  copied from. Its times, trace and usage describe the source work; it does not
+  add to the new run's token total. Re-executed steps have no such marker.
 
 ### Content
 - `content` — final output (after output handler). **Often the largest field per step.**

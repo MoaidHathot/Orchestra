@@ -25,7 +25,7 @@ public sealed record StepStateSnapshot
 	/// <summary>
 	/// Lifecycle status, lower-case strings matching what the Portal already maps in
 	/// <c>App.tsx</c>: <c>pending</c>, <c>running</c>, <c>completed</c>, <c>failed</c>,
-	/// <c>cancelled</c>, <c>skipped</c>, <c>noaction</c>, <c>completed_early</c>.
+	/// <c>cancelled</c>, <c>skipped</c>, <c>noaction</c>, <c>completed_early</c>, <c>completed_restored</c>.
 	/// </summary>
 	public required string Status { get; init; }
 
@@ -108,6 +108,10 @@ public sealed record ExecutionStateSnapshot
 	public string? Status { get; init; }
 
 	public string? TriggeredBy { get; init; }
+	public string? RetriedFromRunId { get; init; }
+	public string? RetryMode { get; init; }
+	/// <summary>Steps currently preparing managed MCP access; contains no operator request details.</summary>
+	public IReadOnlyList<string> McpAccessChecks { get; init; } = [];
 	public IReadOnlyDictionary<string, string>? Parameters { get; init; }
 
 	/// <summary>

@@ -3,7 +3,7 @@ import './App.css';
 import { api } from './api';
 import { mergePlanRevision } from './agentPlans';
 import { Icons } from './icons';
-import { activeOrchestrationMatchesSearch, formatTime, isIncompleteExecution, profileFilterMatchesOrchestration, getMatchingProfiles, orchestrationMatchesProfileFilter, orchestrationMatchesSearch, buildRestoredStepStatusUpdates } from './utils';
+import { activeOrchestrationMatchesSearch, formatTime, isIncompleteExecution, profileFilterMatchesOrchestration, getMatchingProfiles, orchestrationMatchesProfileFilter, orchestrationMatchesSearch, buildRestoredStepStatusUpdates, resultStepStatus } from './utils';
 import {
   type HistoryFilterState,
   buildFilterQueryString,
@@ -47,7 +47,8 @@ import AddModal from './components/modals/AddModal';
 import RunModal from './components/modals/RunModal';
 import ExecutionModal from './components/modals/ExecutionModal';
 import McpsModal from './components/modals/McpsModal';
-import AuthenticationInbox from './components/AuthenticationInbox';
+import AuthenticationInbox, { useAuthenticationInbox } from './components/AuthenticationInbox';
+import type { InboxRunWait } from './components/inboxPresentation';
 const BuilderModal = lazy(() => import('./components/modals/BuilderModal'));
 const WorkspaceModal = lazy(() => import('./components/modals/WorkspaceModal'));
 import type { WorkspaceTab } from './components/modals/WorkspaceModal';
@@ -76,6 +77,7 @@ const ACTIVE_STATUS_FILTERS: { id: ActiveStatusFilter; label: string }[] = [
 interface ExecutionDetailStep {
   name: string;
   status: string;
+  restoredFromRunId?: string | null;
   content?: string;
   startedAt?: string;
   completedAt?: string;
@@ -199,6 +201,7 @@ interface SSEEventData {
 
 interface FinalStepResultData {
   status?: string;
+  restoredFromRunId?: string | null;
   contentPreview?: string;
   error?: string;
   savedFiles?: string[] | null;
@@ -279,6 +282,15 @@ function App(): React.JSX.Element {
   // sidebar count badge, the active-card chip, and the WaitingInputsModal all see
   // the same canonical list and react to the same SSE events.
   const pendingInputs = usePendingInputs();
+  const authInbox = useAuthenticationInbox();
+  const accessWaitsByRun = useMemo(() => {
+    const byRun = new Map<string, InboxRunWait[]>();
+    for (const wait of authInbox.alerts.waits) {
+      const current = byRun.get(wait.runId);
+      if (current) current.push(wait); else byRun.set(wait.runId, [wait]);
+    }
+    return byRun;
+  }, [authInbox.alerts.waits]);
 
   // Profile data for filtering & membership display
   const [profileFilter, setProfileFilter] = useState<string[]>([]); // empty = all, array of profile ids = multi-select
@@ -547,8 +559,12 @@ function App(): React.JSX.Element {
     const stepStatuses: Record<string, string> = { ...initialStatuses };
     const stepResults: Record<string, string> = {};
     const stepTraces: Record<string, TraceData> = {};
-    let planSnapshotSequence = 0;
+    let snapshotSequence = 0;
+    let mcpAccessChecks = new Set<string>();
+    const isAfterSnapshot = (event: MessageEvent) => !event.lastEventId || Number(event.lastEventId) > snapshotSequence;
     const stepAuditLogs: Record<string, AuditLogEntry[]> = {};
+    const snapshotAuditKeys = new Map<string, Set<string>>();
+    const auditKey = (entry: AuditLogEntry) => `${entry.sequence}:${entry.timestamp}`;
     const hookExecutions: HookExecution[] = [];
     const stepSavedFiles: Record<string, string[]> = {};
     const savedFiles: string[] = [];
@@ -716,11 +732,12 @@ function App(): React.JSX.Element {
       }));
     };
 
-    const updateStepStatus = (stepName: string | undefined, status: string) => {
-      if (!stepName) return;
+    const updateStepStatus = (event: MessageEvent, stepName: string | undefined, status: string) => {
+      if (!stepName || !isAfterSnapshot(event)) return;
       stepStatuses[stepName] = status;
       setExecutionModal(prev => ({
         ...prev,
+        status: prev.status === 'loading' ? 'running' : prev.status,
         stepStatuses: { ...stepStatuses },
       }));
     };
@@ -754,7 +771,8 @@ function App(): React.JSX.Element {
       try {
         const snapshot = JSON.parse(e.data) as ExecutionStateSnapshot;
         if (!snapshot) return;
-        planSnapshotSequence = snapshot.lastEventSequence;
+        snapshotSequence = snapshot.lastEventSequence;
+        mcpAccessChecks = new Set(snapshot.mcpAccessChecks ?? []);
 
         // Hydrate the local mutable state used by subsequent handlers so they see the
         // primed values rather than the empty initial dictionaries.
@@ -770,7 +788,7 @@ function App(): React.JSX.Element {
             if (step.trace) {
               stepTraces[stepName] = step.trace as unknown as TraceData;
             }
-            if (step.plans) stepTraces[stepName] = { ...stepTraces[stepName], plans: step.plans };
+            if (step.plans?.length) stepTraces[stepName] = { ...stepTraces[stepName], plans: step.plans };
             if (step.process) {
               stepProcesses[stepName] = step.process;
             }
@@ -778,13 +796,16 @@ function App(): React.JSX.Element {
             // right even when the step-started event has already rolled off the replay buffer.
             if (step.startedAt) {
               const main = ensureMainStream(stepName, step.startedAt);
-              if (step.completedAt && !main.completedAt) main.completedAt = step.completedAt;
+              if (step.completedAt) main.completedAt = step.completedAt;
+              if (step.status === 'failed' || step.status === 'cancelled' || step.status === 'completed') main.status = step.status;
+              if (step.error) main.errorMessage = step.error;
             }
             if (Array.isArray(step.savedFiles) && step.savedFiles.length > 0) {
               stepSavedFiles[stepName] = [...step.savedFiles];
             }
             if (Array.isArray(step.auditEntries) && step.auditEntries.length > 0) {
               stepAuditLogs[stepName] = step.auditEntries as unknown as AuditLogEntry[];
+              snapshotAuditKeys.set(stepName, new Set(stepAuditLogs[stepName].map(auditKey)));
             }
           }
         }
@@ -792,6 +813,7 @@ function App(): React.JSX.Element {
         // Push the hydrated state to React in a single batched update.
         setExecutionModal(prev => ({
           ...prev,
+          mcpAccessChecks: [...mcpAccessChecks],
           stepStatuses: { ...stepStatuses },
           stepResults: { ...stepResults },
           stepTraces: { ...stepTraces },
@@ -800,7 +822,9 @@ function App(): React.JSX.Element {
           stepProcesses: { ...stepProcesses },
           stepActorStreams: { ...stepActorStreams },
           ...(snapshot.runContext ? { runContext: snapshot.runContext as unknown as RunContext } : {}),
-          ...(snapshot.status === 'Cancelling' ? { status: 'cancelling' as const } : {}),
+          retriedFromRunId: snapshot.retriedFromRunId ?? prev.retriedFromRunId,
+          retryMode: snapshot.retryMode ?? prev.retryMode,
+          status: snapshot.status === 'Cancelling' ? 'cancelling' : prev.status === 'loading' ? 'running' : prev.status,
         }));
 
         if (snapshot.executionId && !trackedExecutionId) {
@@ -825,7 +849,7 @@ function App(): React.JSX.Element {
 
     eventSource.addEventListener('step-plan-updated', (event: MessageEvent) => {
       try {
-        if (event.lastEventId && Number(event.lastEventId) <= planSnapshotSequence) return;
+        if (!isAfterSnapshot(event)) return;
         const data = JSON.parse(event.data) as { stepName: string; revision: AgentPlanRevision };
         const previous = stepTraces[data.stepName] ?? {};
         updateStepTrace(data.stepName, { ...previous, plans: mergePlanRevision(previous.plans ?? [], data.revision) });
@@ -836,7 +860,8 @@ function App(): React.JSX.Element {
     eventSource.addEventListener('run-context', (e: MessageEvent) => {
       try {
         const data = JSON.parse(e.data) as RunContext;
-        setExecutionModal(prev => ({ ...prev, runContext: data, ...(data.dataDirectory ? { runDirectory: data.dataDirectory } : {}) }));
+        setExecutionModal(prev => ({ ...prev, status: prev.status === 'loading' ? 'running' : prev.status,
+          runContext: data, ...(data.dataDirectory ? { runDirectory: data.dataDirectory } : {}) }));
         // Also store in the per-execution map so cards can display it
         if (trackedExecutionId) {
           runContextsRef.current.set(trackedExecutionId, data);
@@ -860,9 +885,14 @@ function App(): React.JSX.Element {
     eventSource.addEventListener('step-started', (e: MessageEvent) => {
       try {
         const data: SSEEventData = JSON.parse(e.data);
-        updateStepStatus(data.stepName, 'running');
+        if (isAfterSnapshot(e) && data.stepName && stepStatuses[data.stepName] === 'completed_restored') {
+          // A loop may start real work for an initially reused target.
+          delete stepResults[data.stepName];
+          setExecutionModal(prev => ({ ...prev, stepResults: { ...stepResults } }));
+        }
+        updateStepStatus(e, data.stepName, 'running');
         if (data.stepName) {
-          if (!e.lastEventId || Number(e.lastEventId) > planSnapshotSequence) {
+          if (isAfterSnapshot(e)) {
             stepTraces[data.stepName] = { ...stepTraces[data.stepName], plans: [] };
             setExecutionModal(prev => ({ ...prev, stepTraces: { ...stepTraces } }));
           }
@@ -874,6 +904,19 @@ function App(): React.JSX.Element {
         }
         addStepEvent(data.stepName, 'step-started', data as Record<string, unknown>);
       } catch { /* ignore */ }
+    });
+
+    eventSource.addEventListener('step-mcp-access', (e: MessageEvent) => {
+      try {
+        const { stepName, checking, timestamp } = JSON.parse(e.data);
+        if (typeof stepName !== 'string' || typeof checking !== 'boolean') return;
+        if (isAfterSnapshot(e)) {
+          if (checking) mcpAccessChecks.add(stepName); else mcpAccessChecks.delete(stepName);
+          const current = [...mcpAccessChecks];
+          setExecutionModal(prev => ({ ...prev, mcpAccessChecks: current }));
+        }
+        addStepEvent(stepName, 'step-mcp-access', { checking, timestamp });
+      } catch { /* malformed telemetry */ }
     });
 
     // step-process: the OS process a Script/Command step spawned (pid, command line, inline
@@ -892,8 +935,8 @@ function App(): React.JSX.Element {
     eventSource.addEventListener('step-completed', (e: MessageEvent) => {
       try {
         const data: SSEEventData = JSON.parse(e.data);
-        updateStepStatus(data.stepName, 'completed');
-        if (data.stepName && stepActorStreams[data.stepName]) {
+        updateStepStatus(e, data.stepName, 'completed');
+        if (isAfterSnapshot(e) && data.stepName && stepActorStreams[data.stepName]) {
           stepActorStreams[data.stepName].main.status = 'completed';
           // Use the server-supplied completedAt so late-attaching clients see the actual
           // completion time. Without this, replay rewrote the timestamp to "now" and the
@@ -919,8 +962,8 @@ function App(): React.JSX.Element {
     eventSource.addEventListener('step-error', (e: MessageEvent) => {
       try {
         const data: SSEEventData = JSON.parse(e.data);
-        updateStepStatus(data.stepName, 'failed');
-        if (data.stepName && stepActorStreams[data.stepName]) {
+        updateStepStatus(e, data.stepName, 'failed');
+        if (isAfterSnapshot(e) && data.stepName && stepActorStreams[data.stepName]) {
           stepActorStreams[data.stepName].main.status = 'failed';
           stepActorStreams[data.stepName].main.completedAt =
             typeof data.completedAt === 'string'
@@ -937,8 +980,8 @@ function App(): React.JSX.Element {
     eventSource.addEventListener('step-cancelled', (e: MessageEvent) => {
       try {
         const data: SSEEventData = JSON.parse(e.data);
-        updateStepStatus(data.stepName, 'cancelled');
-        if (data.stepName && stepActorStreams[data.stepName]) {
+        updateStepStatus(e, data.stepName, 'cancelled');
+        if (isAfterSnapshot(e) && data.stepName && stepActorStreams[data.stepName]) {
           stepActorStreams[data.stepName].main.status = 'cancelled';
           stepActorStreams[data.stepName].main.completedAt =
             typeof data.completedAt === 'string'
@@ -954,7 +997,7 @@ function App(): React.JSX.Element {
     eventSource.addEventListener('step-skipped', (e: MessageEvent) => {
       try {
         const data: SSEEventData = JSON.parse(e.data);
-        updateStepStatus(data.stepName, 'skipped');
+        updateStepStatus(e, data.stepName, 'skipped');
         addStepEvent(data.stepName, 'step-skipped', data as Record<string, unknown>);
       } catch { /* ignore */ }
     });
@@ -964,7 +1007,7 @@ function App(): React.JSX.Element {
       try {
         const data: SSEEventData = JSON.parse(e.data);
         const trace = data as unknown as TraceData;
-        if (e.lastEventId && Number(e.lastEventId) <= planSnapshotSequence && data.stepName)
+        if (!isAfterSnapshot(e) && data.stepName)
           trace.plans = stepTraces[data.stepName]?.plans ?? [];
         updateStepTrace(data.stepName, trace);
         // Forward the configured-vs-actual provider pair so the step detail can label it
@@ -983,6 +1026,9 @@ function App(): React.JSX.Element {
         const data = JSON.parse(e.data) as { stepName: string } & AuditLogEntry;
         const { stepName, ...entry } = data;
         if (!stepName) return;
+        // The snapshot includes the latest audit entries; replay can also contain earlier
+        // entries outside that cap. Keep those, without showing the overlapping entries twice.
+        if (!isAfterSnapshot(e) && snapshotAuditKeys.get(stepName)?.has(auditKey(entry))) return;
         if (!stepAuditLogs[stepName]) {
           stepAuditLogs[stepName] = [];
         }
@@ -1149,7 +1195,7 @@ function App(): React.JSX.Element {
           delaySeconds?: number;
         };
         const attempt = data.attempt ?? '?';
-        if (data.stepName && (!e.lastEventId || Number(e.lastEventId) > planSnapshotSequence)) {
+        if (data.stepName && isAfterSnapshot(e)) {
           stepTraces[data.stepName] = { ...stepTraces[data.stepName], plans: [] };
           setExecutionModal(prev => ({ ...prev, stepTraces: { ...stepTraces } }));
         }
@@ -1255,11 +1301,14 @@ function App(): React.JSX.Element {
         const data: SSEEventData = JSON.parse(e.data);
         if (data.executionId) {
           trackedExecutionId = data.executionId as string;
-          const restoredStatuses = buildRestoredStepStatusUpdates(data.stepsRestored);
+          // A loop may since have re-executed an initially restored target. Do not
+          // let the replayed startup frame overwrite the authoritative snapshot.
+          const restoredStatuses = isAfterSnapshot(e) ? buildRestoredStepStatusUpdates(data.stepsRestored) : {};
           Object.assign(stepStatuses, restoredStatuses);
           setExecutionModal(prev => ({
             ...prev,
             executionId: data.executionId as string,
+            status: prev.status === 'loading' ? 'running' : prev.status,
             stepStatuses: { ...prev.stepStatuses, ...restoredStatuses },
             retriedFromRunId: (data.retriedFromRunId as string | undefined) ?? prev.retriedFromRunId ?? null,
             retryMode: (data.retryMode as string | undefined) ?? prev.retryMode ?? null,
@@ -1291,21 +1340,11 @@ function App(): React.JSX.Element {
         : data.status === 'Succeeded' ? 'success' : 'failed';
 
       // Update per-step statuses from the final results (handles NoAction, etc.)
-      const statusMap: Record<string, string> = {
-        'Succeeded': 'completed',
-        'Failed': 'failed',
-        'Cancelled': 'cancelled',
-        'Skipped': 'skipped',
-        'NoAction': 'noaction',
-      };
       if (data.results) {
         const updatedStatuses: Record<string, string> = {};
         for (const [stepName, stepData] of Object.entries(data.results as Record<string, FinalStepResultData>)) {
           if (stepData.status) {
-            const nextStatus = statusMap[stepData.status] || 'completed';
-            updatedStatuses[stepName] = nextStatus === 'completed' && stepStatuses[stepName] === 'completed_restored'
-              ? 'completed_restored'
-              : nextStatus;
+            updatedStatuses[stepName] = resultStepStatus(stepData.status, !!stepData.restoredFromRunId || stepStatuses[stepName] === 'completed_restored');
           }
           if (typeof stepData.contentPreview === 'string' && stepData.contentPreview.length > 0 && !stepResults[stepName]) {
             stepResults[stepName] = stepData.contentPreview;
@@ -1372,19 +1411,12 @@ function App(): React.JSX.Element {
 
     // onerror
     eventSource.onerror = () => {
-      if (eventSource.readyState === EventSource.CLOSED) {
-        eventSource.close();
-        eventSourceRef.current = null;
-      } else {
-        console.error('EventSource error');
-        eventSource.close();
-        eventSourceRef.current = null;
-        setExecutionModal(prev => ({
-          ...prev,
-          status: 'error',
-          errorMessage: 'Connection to server lost. The orchestration may still be running.',
-        }));
-      }
+      if (eventSourceRef.current !== eventSource) return;
+      eventSource.close();
+      eventSourceRef.current = null;
+      setExecutionModal(prev => ({ ...prev, status: 'error', errorMessage: trackedExecutionId
+        ? 'Connection to server lost. The orchestration may still be running.'
+        : 'Could not open the execution stream. Check Recent runs to see whether the run started.' }));
     };
   }
 
@@ -1504,7 +1536,7 @@ function App(): React.JSX.Element {
       stepProcesses: {},
       streamingContent: '',
       finalResult: '',
-      status: 'running',
+      status: 'loading',
       errorMessage: null,
       completedByStep: null,
       runContext: null,
@@ -1634,7 +1666,7 @@ function App(): React.JSX.Element {
       stepProcesses: {},
       streamingContent: '',
       finalResult: '',
-      status: execution.status === 'Cancelling' ? 'cancelling' : 'running',
+      status: execution.status === 'Cancelling' ? 'cancelling' : 'loading',
       errorMessage: null,
       completedByStep: null,
       runContext: null,
@@ -1663,6 +1695,12 @@ function App(): React.JSX.Element {
   const viewHistoricalExecution = async (exec: { orchestrationName?: string; runId?: string }): Promise<void> => {
     if (!exec?.orchestrationName || !exec?.runId) return;
 
+    // Opening the source of a live retry switches runs. Stop the retry stream from
+    // writing into this modal, and ignore late history responses after another switch.
+    eventSourceRef.current?.close();
+    eventSourceRef.current = null;
+    const historicalRun = { name: exec.orchestrationName, runId: exec.runId };
+
     const orchestration = orchestrations?.find(o =>
       o.name === exec.orchestrationName || o.id === exec.orchestrationName
     );
@@ -1690,7 +1728,7 @@ function App(): React.JSX.Element {
       stepSavedFiles: {},
       retriedFromRunId: null,
       retryMode: null,
-      historicalRun: { name: exec.orchestrationName, runId: exec.runId },
+      historicalRun,
     });
 
     try {
@@ -1712,16 +1750,7 @@ function App(): React.JSX.Element {
 
       if (details.steps) {
         details.steps.forEach((step: ExecutionDetailStep) => {
-          const statusMap: Record<string, string> = {
-            'Succeeded': 'completed',
-            'Failed': 'failed',
-            'Cancelled': 'cancelled',
-            'Skipped': 'skipped',
-            'Running': 'running',
-            'Pending': 'pending',
-            'NoAction': 'noaction',
-          };
-          stepStatuses[step.name] = statusMap[step.status] || 'pending';
+          stepStatuses[step.name] = resultStepStatus(step.status, !!step.restoredFromRunId);
 
           // Retain the authoritative per-step timing so the modal can show each step's
           // real duration (and the Timeline/Gantt can plot it) for historical runs.
@@ -1761,17 +1790,27 @@ function App(): React.JSX.Element {
           // Create events from step data
           stepEvents[step.name] = [];
 
-          // Add step started event
-          stepEvents[step.name].push({
+          // The trace, files and output above are useful source artifacts. They are
+          // not new tool calls, usage or lifecycle events in this attempt.
+          if (step.restoredFromRunId) return;
+
+          if (step.status !== 'Skipped' && step.startedAt) stepEvents[step.name].push({
             time: step.startedAt ? new Date(step.startedAt).toLocaleTimeString() : '',
             timestamp: step.startedAt,
             type: 'step-started',
           } as StepEvent);
 
+          for (const entry of stepAuditLogs[step.name] ?? []) {
+            if (entry.eventType === 'SystemNotification') stepEvents[step.name].push({
+              type: 'system-notification', timestamp: entry.timestamp, kind: entry.notificationKind, message: entry.notificationMessage,
+            });
+          }
+
           // Add usage info if available
           if (step.usage) {
             stepEvents[step.name].push({
               time: step.completedAt ? new Date(step.completedAt).toLocaleTimeString() : '',
+              timestamp: step.completedAt,
               type: 'usage',
               model: step.actualModel,
               inputTokens: step.usage.inputTokens,
@@ -1784,6 +1823,7 @@ function App(): React.JSX.Element {
             step.trace.toolCalls.forEach(tc => {
               stepEvents[step.name].push({
                 time: tc.startedAt ? new Date(tc.startedAt).toLocaleTimeString() : '',
+                timestamp: tc.startedAt,
                 type: 'tool-call',
                 toolName: tc.toolName,
                 mcpServer: tc.mcpServer,
@@ -1822,14 +1862,15 @@ function App(): React.JSX.Element {
               configuredProvider: step.configuredProvider,
               actualProvider: step.actualProvider,
             } as StepEvent);
-          } else if (step.errorMessage) {
+          } else if (step.status === 'Skipped' || step.status === 'Cancelled' || step.errorMessage) {
             stepEvents[step.name].push({
               time: step.completedAt ? new Date(step.completedAt).toLocaleTimeString() : '',
               timestamp: step.completedAt,
-              type: 'step-error',
+              type: step.status === 'Skipped' ? 'step-skipped' : step.status === 'Cancelled' ? 'step-cancelled' : 'step-error',
               error: step.errorMessage,
             } as StepEvent);
           }
+          stepEvents[step.name].sort((a, b) => Date.parse(a.timestamp ?? '') - Date.parse(b.timestamp ?? ''));
         });
       }
 
@@ -1849,10 +1890,10 @@ function App(): React.JSX.Element {
         ? 'completed_early'
         : overallStatusMap[details.status] || 'success';
 
-      setExecutionModal({
+      setExecutionModal(prev => prev.historicalRun !== historicalRun ? prev : ({
         open: true,
         orchestration: orchestration || null,
-        executionId: exec.runId,
+        executionId: historicalRun.runId,
         stepStatuses,
         stepEvents,
         stepResults,
@@ -1867,18 +1908,19 @@ function App(): React.JSX.Element {
         errorMessage: null,
         completedByStep: details.completedByStep || null,
         runContext: details.context || null,
+        runDirectory: details.context?.dataDirectory,
         hookExecutions,
         savedFiles,
         stepSavedFiles,
         retriedFromRunId: details.retriedFromRunId ?? null,
         retryMode: details.retryMode ?? null,
-        historicalRun: { name: exec.orchestrationName, runId: exec.runId },
+        historicalRun,
         stepChildRuns,
-      });
+      }));
     } catch (err) {
       console.error('Failed to load execution details:', err);
       const message = err instanceof Error ? err.message : 'Failed to load execution details';
-      setExecutionModal(prev => ({
+      setExecutionModal(prev => prev.historicalRun !== historicalRun ? prev : ({
         ...prev,
         status: 'error',
         errorMessage: message,
@@ -2037,7 +2079,7 @@ function App(): React.JSX.Element {
             <button type="button" onClick={() => { setWorkspaceTab('providers'); setSidebarOpen(false); }}><Icons.Settings />Settings</button>
           </div>
           <div className="review-links" role="group" aria-label="Review queues">
-            <AuthenticationInbox />
+            <AuthenticationInbox inbox={authInbox} fromExecution={executionModal.open} />
             <button type="button" className="btn" onClick={() => { setWaitingInputsModal(true); setSidebarOpen(false); }}
               aria-label={pendingInputs.count > 0 ? `Waiting for input (${pendingInputs.count} pending)` : 'Waiting for input'}>
               <Icons.Hand />Waiting for input
@@ -2406,7 +2448,9 @@ function App(): React.JSX.Element {
                         type="running"
                         orchestrations={orchestrations}
                         profiles={profiles}
-                        awaitingInput={!!exec.executionId && awaitingRunIds.has(exec.executionId)}
+                         awaitingInput={!!exec.executionId && awaitingRunIds.has(exec.executionId)}
+                         accessWaits={exec.executionId ? accessWaitsByRun.get(exec.executionId) : undefined}
+                         onReviewAccess={authInbox.open}
                         onView={(execution, orch) => {
                           attachToExecution(execution, orch);
                         }}
@@ -2548,6 +2592,9 @@ function App(): React.JSX.Element {
       />
       <ExecutionModal
         {...executionModal}
+        open={executionModal.open && authInbox.view === null}
+        accessWaits={executionModal.executionId ? accessWaitsByRun.get(executionModal.executionId) : undefined}
+        onReviewAccess={authInbox.open}
         awaitingInput={pendingInputs.list.some(record => record.runId === executionModal.executionId)}
         onRequestInput={() => {
           returnFromInput.current = executionModal.executionId;

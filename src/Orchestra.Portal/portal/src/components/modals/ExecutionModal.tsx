@@ -4,7 +4,7 @@ import { Icons } from '../../icons';
 import RunAnnotationEditor from '../RunAnnotationEditor';
 import { renderExecutionDag } from '../../mermaid';
 import { formatLogContent } from '../../formatLogContent';
-import { formatBytes, isOutputTruncated } from '../../utils';
+import { formatBytes, isOutputTruncated, stepStatusLabel } from '../../utils';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import ZoomableDag from '../ZoomableDag';
 import SubagentCard from '../SubagentCard';
@@ -12,7 +12,11 @@ import StepTimingBadge from '../StepTimingBadge';
 import StepActivityPanel from '../StepActivityPanel';
 import CopyButton from '../CopyButton';
 import MarkdownContent from '../MarkdownContent';
+import CombinedRunOutput from '../CombinedRunOutput';
 import AgentPlanPanel from '../AgentPlanPanel';
+import { ExecutionLegend, ExecutionTimeline } from '../ExecutionProgress';
+import RunAccessNotice from '../RunAccessNotice';
+import type { InboxRunWait } from '../inboxPresentation';
 
 /** Extract a display name from a step MCP reference (string or object). */
 function mcpDisplayName(ref: StepMcpRef): string {
@@ -65,7 +69,6 @@ type TraceSectionKey =
   | 'finalResponse'
   | 'outputHandlerResult'
   | 'mcpServers'
-  | 'warnings'
   | 'auditLog';
 
 interface DisplayContent {
@@ -119,6 +122,19 @@ function SavedFilesList({ files }: { files: string[] }): React.JSX.Element {
       ))}
     </div>
   );
+}
+
+/** Old run records can contain thousands of identical SDK warnings. Keep their counts and text. */
+function TraceWarnings({ warnings }: { warnings: string[] }) {
+  const grouped = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const message of warnings) counts.set(message, (counts.get(message) ?? 0) + 1);
+    return [...counts];
+  }, [warnings]);
+  return <details className="trace-warnings">
+    <summary>Warnings ({warnings.length}{grouped.length !== warnings.length ? ` · ${grouped.length} distinct` : ''})</summary>
+    <ul>{grouped.map(([message, count]) => <li key={message}>{message}{count > 1 && <strong> ×{count}</strong>}</li>)}</ul>
+  </details>;
 }
 
 interface StepModelState {
@@ -301,6 +317,9 @@ interface Props {
   /** Invoked after the run's annotation changes, so lists can refresh. */
   onAnnotationChanged?: () => void;
   awaitingInput?: boolean;
+  mcpAccessChecks?: string[];
+  accessWaits?: InboxRunWait[];
+  onReviewAccess?: (runId: string) => void;
   onRequestInput?: () => void;
 }
 
@@ -337,11 +356,16 @@ export default function ExecutionModal({
   onViewChildRun,
   onAnnotationChanged,
   awaitingInput,
+  mcpAccessChecks,
+  accessWaits,
+  onReviewAccess,
   onRequestInput,
 }: Props): React.JSX.Element {
   const trapRef = useFocusTrap<HTMLDivElement>(open, onClose);
   const dagRef = useRef<HTMLDivElement | null>(null);
-  const streamingEndRef = useRef<HTMLDivElement | null>(null);
+  const outputRef = useRef<HTMLDivElement | null>(null);
+  const followOutputRef = useRef(true);
+  const [rawOutput, setRawOutput] = useState(false);
   const [selectedStep, setSelectedStep] = useState<string | null>(null);
   /** Whether the run-annotation editor panel is expanded (historical runs only). */
   const [annotationOpen, setAnnotationOpen] = useState(false);
@@ -358,6 +382,8 @@ export default function ExecutionModal({
   // Reset local state when switching to a different execution
   useEffect(() => {
     setSelectedStep(null);
+    followOutputRef.current = true;
+    setRawOutput(false);
     setShowRunContext(false);
     setExpandedTraceSections({} as Record<TraceSectionKey, boolean>);
     setEventSearchQuery('');
@@ -376,6 +402,17 @@ export default function ExecutionModal({
 
   // Determine if execution is completed
   const isCompleted = ['success', 'failed', 'cancelled', 'completed_early'].includes(status);
+  const liveAccess = !historicalRun && (status === 'running' || status === 'loading');
+  const visibleWaits = useMemo(() => liveAccess ? accessWaits?.filter(w =>
+    w.runId === executionId && (!stepStatuses[w.step] || ['pending', 'running'].includes(stepStatuses[w.step]))) : undefined,
+  [accessWaits, executionId, liveAccess, stepStatuses]);
+  const displayStatuses = useMemo(() => {
+    if (!visibleWaits?.length) return stepStatuses;
+    const display = { ...stepStatuses };
+    for (const wait of visibleWaits) display[wait.step] = 'waiting_access';
+    return display;
+  }, [stepStatuses, visibleWaits]);
+  const stepNames = useMemo(() => (orchestration?.steps ?? []).map(step => typeof step === 'string' ? step : step.name), [orchestration]);
 
   // Get trace for selected step (cast to the richer shape the template expects)
   const selectedStepTrace: RichTraceData | null =
@@ -508,13 +545,14 @@ export default function ExecutionModal({
 
   const selectedStepStatus: string | null =
     selectedStep && stepStatuses ? stepStatuses[selectedStep] || 'pending' : null;
+  const reused = selectedStepStatus === 'completed_restored';
 
   // Per-step timing for the selected step. Prefer the explicit historical stepTimings
   // map (authoritative startedAt/completedAt/durationSeconds from the run detail); for
   // live runs fall back to the actor-stream main, whose timestamps are server-stamped
   // and replay-safe, so the elapsed counter doesn't reset when the modal is reopened.
   const selectedStepTiming: StepTiming | undefined = (() => {
-    if (!selectedStep) return undefined;
+    if (!selectedStep || reused) return undefined;
     const explicit = stepTimings?.[selectedStep];
     if (explicit) return explicit;
     const main = stepActorStreams[selectedStep]?.main;
@@ -526,6 +564,7 @@ export default function ExecutionModal({
 
   // Determine what content to show in the output panel
   const displayContent = useMemo<DisplayContent>(() => {
+    if (reused && selectedStep) return { content: stepResults[selectedStep] ?? '', source: 'step', emptyMessage: 'No saved output to display for this step.' };
     // If a step is selected and we have its result, show it
     if (selectedStep && stepResults && stepResults[selectedStep]) {
       return { content: stepResults[selectedStep], source: 'step' };
@@ -553,12 +592,20 @@ export default function ExecutionModal({
         return { content: '', source: 'step', emptyMessage: 'Process completed with no stdout or stderr output.' };
       }
     }
-    // Otherwise show streaming content or final result
+    // Never label a sibling's streamed content or the whole run result as this step's output.
+    if (selectedStep) {
+      const emptyMessage = displayStatuses[selectedStep] === 'waiting_access' ? 'Waiting for access. Use Review access to see this run’s requests.'
+        : liveAccess && mcpAccessChecks?.includes(selectedStep) ? 'Checking managed MCP access before starting the agent.'
+        : selectedStepStatus === 'pending' ? 'This step has not run.'
+        : selectedStepStatus === 'skipped' ? 'This step was skipped.'
+        : selectedStepStatus === 'running' ? 'Waiting for step output…' : 'No output captured for this step.';
+      return { content: stepActorStreams[selectedStep]?.main?.content ?? '', source: 'step', emptyMessage };
+    }
     if (isCompleted && finalResult) {
       return { content: finalResult, source: 'final' };
     }
     return { content: streamingContent || '', source: 'streaming' };
-  }, [selectedStep, selectedStepStatus, selectedStepUsesActorCards, stepResults, stepActorStreams, selectedStepTrace, streamingContent, finalResult, isCompleted]);
+  }, [selectedStep, selectedStepStatus, selectedStepUsesActorCards, stepResults, stepActorStreams, selectedStepTrace, streamingContent, finalResult, isCompleted, reused, displayStatuses, liveAccess, mcpAccessChecks]);
 
   /**
    * True when the selected step's actor streams contain any actual activity (chunks of
@@ -571,7 +618,7 @@ export default function ExecutionModal({
    * actually carry the step's output.
    */
   const hasStreamActivity = useMemo<boolean>(() => {
-    if (!selectedStepUsesActorCards) return false;
+    if (!selectedStepUsesActorCards || reused) return false;
     if (!selectedStep || !stepActorStreams) return false;
     const bucket = stepActorStreams[selectedStep];
     if (!bucket) return false;
@@ -579,7 +626,7 @@ export default function ExecutionModal({
     const mainHasOutput = !!(main?.content || main?.reasoning || main?.errorMessage)
       || (main?.events?.length ?? 0) > 0;
     return mainHasOutput || (bucket.subagents?.length ?? 0) > 0;
-  }, [selectedStep, selectedStepUsesActorCards, stepActorStreams]);
+  }, [selectedStep, selectedStepUsesActorCards, stepActorStreams, reused]);
 
   // Copy content to clipboard
   const copyContent = useCallback(() => {
@@ -612,6 +659,13 @@ export default function ExecutionModal({
     }
   }, [displayContent.content, selectedStep, orchestration?.name]);
 
+  // Content deltas arrive far more often than node changes. Rendering a new Mermaid SVG
+  // for every token queues old graphs ahead of the current status (and loses focus/zoom).
+  const activeSubagentsKey = useMemo(() => JSON.stringify(Object.fromEntries(
+    Object.entries(stepActorStreams).map(([name, streams]) => [name, streams.subagents.filter(s => !s.status || s.status === 'running').length] as const)
+      .filter(([, count]) => count > 0),
+  )), [stepActorStreams]);
+
   // Render DAG when orchestration or step statuses change.
   // NOTE: `selectedStep` is intentionally excluded from deps — including it
   // caused a full SVG re-render on every click, which destroyed event
@@ -621,66 +675,50 @@ export default function ExecutionModal({
   // the ZoomableDag remounts and the ref becomes a fresh empty div.
   useEffect(() => {
     if (open && dagRef.current && orchestration && !showGantt) {
-      // Derive per-step active sub-agent counts from the live actor streams
-      // so the DAG can decorate steps that are currently delegating.
-      const activeCounts: Record<string, number> = {};
-      if (stepActorStreams) {
-        for (const [stepName, streams] of Object.entries(stepActorStreams)) {
-          const active = streams.subagents.filter(
-            sa => sa.status === 'running' || sa.status === undefined,
-          ).length;
-          if (active > 0) activeCounts[stepName] = active;
-        }
-      }
       renderExecutionDag(
         orchestration,
-        stepStatuses || {},
+        displayStatuses,
         dagRef.current,
         setSelectedStep,
         undefined,
-        activeCounts,
+        JSON.parse(activeSubagentsKey) as Record<string, number>,
+        isCompleted,
       );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, orchestration, stepStatuses, showGantt, stepActorStreams]);
+  }, [open, executionId, orchestration, displayStatuses, showGantt, activeSubagentsKey, status, isCompleted]);
 
   // Highlight the selected step via direct DOM manipulation instead of
   // re-rendering the entire DAG (which would destroy click handlers).
   useEffect(() => {
     if (!dagRef.current) return;
-    const svg = dagRef.current.querySelector('svg');
-    if (!svg) return;
-
-    // Reset all node highlights first
-    svg.querySelectorAll('.node rect, .node polygon, .node circle, .node ellipse').forEach((el) => {
-      (el as HTMLElement).style.strokeWidth = '';
+    dagRef.current.dataset.selectedStep = selectedStep ?? '';
+    dagRef.current.querySelectorAll<SVGGElement>('.node[data-step]').forEach(node => {
+      node.setAttribute('aria-pressed', String(node.dataset.step === selectedStep));
     });
+  }, [selectedStep, showGantt, executionId]);
 
-    // Apply highlight to selected step
-    if (selectedStep) {
-      const safeId = selectedStep.replace(/[^a-zA-Z0-9]/g, '_');
-      // Mermaid node IDs follow the pattern "flowchart-<safeId>-<number>"
-      const nodes = svg.querySelectorAll('.node');
-      nodes.forEach((node) => {
-        const nodeId = node.id?.replace('flowchart-', '').replace(/-\d+$/, '');
-        if (nodeId === safeId) {
-          const rect = node.querySelector('rect, polygon, circle, ellipse') as HTMLElement | null;
-          if (rect) {
-            rect.style.strokeWidth = '3px';
-          }
-        }
-      });
-    }
-  }, [selectedStep]);
-
-  // Auto-scroll streaming content
+  // Follow the run stream inside its own pane, without pulling the DAG or the
+  // selected step out of view when another parallel step writes output.
   useEffect(() => {
-    streamingEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [streamingContent]);
+    const pane = outputRef.current;
+    if (pane && !selectedStep && followOutputRef.current) pane.scrollTop = pane.scrollHeight;
+  }, [streamingContent, selectedStep]);
 
   // Get events for selected step
   const selectedStepEvents: StepEvent[] =
     selectedStep && stepEvents ? stepEvents[selectedStep] || [] : [];
+  const stepProblem = (name: string) => {
+    const events = stepEvents[name] ?? [];
+    for (let i = events.length - 1; i >= 0; i--) {
+      const event = events[i];
+      if (event.type === 'step-error' || event.type === 'step-skipped' || event.type === 'step-cancelled') {
+        if (event.error) return event.error;
+        if (typeof event.reason === 'string') return event.reason;
+      }
+    }
+    return stepActorStreams[name]?.main?.errorMessage;
+  };
   // Extract requested/selected/actual model info from step events.
   const stepModelInfo = useMemo<StepModelState | null>(() => {
     if (!selectedStep || !stepEvents) return null;
@@ -784,7 +822,7 @@ export default function ExecutionModal({
         .toLowerCase();
       return text.includes(q);
     });
-  }, [selectedStepEvents, eventSearchQuery]);
+  }, [selectedStepEvents, selectedStepEvents.length, eventSearchQuery]);
 
   /**
    * SDK 0.3.0 telemetry summary derived from selectedStepEvents.
@@ -843,7 +881,7 @@ export default function ExecutionModal({
       quotas: Array.from(quotas.values()),
       lastQuotaTimestamp,
     };
-  }, [selectedStepEvents]);
+  }, [selectedStepEvents, selectedStepEvents.length]);
 
   /** Detect loop iterations from stepStatuses keys (pattern: "stepName:iteration-N"). */
   const loopIterations = useMemo<Record<string, { iteration: number; status: string; key: string }[]>>(() => {
@@ -868,62 +906,6 @@ export default function ExecutionModal({
     }
     return result;
   }, [stepStatuses]);
-
-  /** Gantt chart data: steps with startedAt/completedAt from events. */
-  const ganttData = useMemo(() => {
-    if (!orchestration?.steps) return [];
-    const items: {
-      name: string;
-      startMs: number;
-      endMs: number;
-      status: string;
-    }[] = [];
-    for (const step of orchestration.steps) {
-      const stepName = typeof step === 'string' ? step : step?.name;
-      if (!stepName) continue;
-
-      let startTime: number | null = null;
-      let endTime: number | null = null;
-      const stepStatus = stepStatuses[stepName] || 'pending';
-
-      // Source 1: SSE events with ISO timestamp
-      const events = stepEvents?.[stepName];
-      if (events && events.length > 0) {
-        for (const ev of events) {
-          const ts = ev.timestamp;
-          if (!ts) continue;
-          const parsed = new Date(ts).getTime();
-          if (isNaN(parsed)) continue;
-          if (ev.type === 'step-started') {
-            startTime = parsed;
-          }
-          if (
-            ev.type === 'step-completed' ||
-            ev.type === 'step-error' ||
-            ev.type === 'step-cancelled' ||
-            ev.type === 'step-skipped'
-          ) {
-            endTime = parsed;
-          }
-        }
-      }
-
-      // Source 2: Step trace data (available from API for historical runs)
-      // The trace may not carry exact timestamps but the step result data
-      // from the execution context does (provided via runContext or step metadata).
-      // We skip steps with no timing data entirely.
-
-      if (startTime && !isNaN(startTime)) {
-        items.push({
-          name: stepName,
-          startMs: startTime,
-          endMs: endTime && !isNaN(endTime) ? endTime : Date.now(),
-          status: stepStatus,
-        });
-      }
-    }
-    return items;
-  }, [stepEvents, orchestration, stepStatuses]);
 
   /** Inline error dismiss handler */
   const dismissInlineError = useCallback(() => setInlineError(null), []);
@@ -993,7 +975,7 @@ export default function ExecutionModal({
                 : 'Running Orchestration'}
             </div>
             {status === 'loading' && <div className="spinner"></div>}
-            {status === 'running' && <div className="spinner"></div>}
+            {status === 'running' && <><div className="spinner" /><span>Running</span></>}
             {status === 'cancelling' && (
               <>
                 <div
@@ -1020,11 +1002,12 @@ export default function ExecutionModal({
               <button
                 type="button"
                 className="retry-lineage-badge"
-                title="Click to view the source run"
+                title={`View source run ${retriedFromRunId}`}
                 onClick={() => onViewSourceRun?.(retriedFromRunId)}
               >
-                {retryMode ? `${retryMode.startsWith('from-step:') ? 'Retry from step' : `Retry (${retryMode})`} of ` : 'Retried from '}
-                <code>{retriedFromRunId.slice(0, 8)}</code>
+                {retryMode?.startsWith('from-step:') ? `Retry from ${retryMode.slice(10)}`
+                  : retryMode === 'failed' ? 'Retry failed steps' : retryMode === 'all-edited' ? 'Re-run with edits' : retryMode === 'all' ? 'Re-run all' : 'Retry'}
+                {' · Source '}<code>{retriedFromRunId}</code>
               </button>
             )}
             {executionId && (
@@ -1079,9 +1062,8 @@ export default function ExecutionModal({
               const canRetry = !!(onRetry && orchName && sourceRunId && isCompleted);
               if (!canRetry) return null;
 
-              const hasFailedSteps = Object.values(stepStatuses).some(
-                s => s === 'failed' || s === 'cancelled' || s === 'skipped',
-              );
+              const hasFailedSteps = status === 'failed' || status === 'cancelled' || stepNames.some(name =>
+                !['completed', 'completed_restored', 'completed_early'].includes(stepStatuses[name]));
               // Whether the orchestration accepts user-provided parameters at all. We
               // only surface the "Re-run with edits" button when there's something to
               // edit -- a parameterless orchestration would open an empty modal.
@@ -1097,7 +1079,7 @@ export default function ExecutionModal({
                     type="button"
                     className="btn btn-sm btn-secondary"
                     title={hasFailedSteps
-                      ? 'Re-run only failed/skipped/cancelled steps; reuse outputs of succeeded steps.'
+                      ? 'Reuse successful results and retry steps that failed, were skipped or cancelled, or took no action.'
                       : 'No failed steps to retry — every step succeeded.'}
                     disabled={!hasFailedSteps}
                     onClick={() => onRetry!('failed')}
@@ -1143,6 +1125,8 @@ export default function ExecutionModal({
         {awaitingInput && onRequestInput && <div role="status" style={{ padding: '12px 16px', borderBottom: '1px solid var(--border)', color: 'var(--warning)' }}>
           This workflow needs your input. <button className="btn btn-primary" onClick={onRequestInput}>Respond to workflow</button>
         </div>}
+        {liveAccess && executionId && onReviewAccess && <RunAccessNotice checking={mcpAccessChecks} waits={visibleWaits}
+          onReview={() => onReviewAccess(executionId)} />}
         <div className="modal-body" style={{ padding: 0 }}>
           {historicalRun && annotationOpen && (
             <div className="run-annotation-panel">
@@ -1413,11 +1397,12 @@ export default function ExecutionModal({
           <div className="execution-modal-content">
             {/* DAG Section */}
             <div className="execution-dag-section">
-              {!orchestration ? (
+              {!orchestration || status === 'loading' ? (
                 <div className="empty-state">
-                  <div className="spinner"></div>
+                  {status === 'loading' && <div className="spinner" />}
                   <div className="empty-text" style={{ marginTop: '8px' }}>
-                    Loading orchestration...
+                    {status !== 'loading' ? 'Workflow definition unavailable.' : historicalRun ? 'Loading run details…'
+                      : retriedFromRunId ? 'Starting retry and checking saved steps…' : 'Connecting to execution…'}
                   </div>
                 </div>
               ) : (
@@ -1430,10 +1415,13 @@ export default function ExecutionModal({
                       padding: '4px 8px',
                       borderBottom: '1px solid var(--border-subtle)',
                       flexShrink: 0,
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
                     }}
                   >
                     <button
                       className={`btn btn-sm${!showGantt ? ' btn-primary' : ''}`}
+                      aria-pressed={!showGantt}
                       onClick={() => setShowGantt(false)}
                       style={{ padding: '3px 10px', fontSize: '11px' }}
                     >
@@ -1441,123 +1429,22 @@ export default function ExecutionModal({
                     </button>
                     <button
                       className={`btn btn-sm${showGantt ? ' btn-primary' : ''}`}
+                      aria-pressed={showGantt}
                       onClick={() => setShowGantt(true)}
                       style={{ padding: '3px 10px', fontSize: '11px' }}
                     >
                       Timeline
                     </button>
+                    {status !== 'loading' && <ExecutionLegend names={stepNames} statuses={displayStatuses} finished={isCompleted} />}
                   </div>
+                  {Object.values(stepStatuses).includes('completed_restored') && <div className="execution-reuse-note">
+                    <strong>✓↺ Reused</strong> steps already succeeded in the source run. This attempt uses their saved output.
+                  </div>}
                   {showGantt ? (
-                    /* Gantt Chart Timeline View */
-                    <div
-                      style={{
-                        flex: 1,
-                        overflow: 'auto',
-                        padding: '12px',
-                      }}
-                    >
-                      {ganttData.length === 0 ? (
-                        <div className="empty-state">
-                          <div className="empty-text">
-                            No timing data available.
-                            {status === 'running' || status === 'loading'
-                              ? ' Timeline will populate as steps start executing.'
-                              : ' Timeline data is only available for live or recently viewed executions.'}
-                          </div>
-                        </div>
-                      ) : (
-                        (() => {
-                          const minStart = Math.min(...ganttData.map((d) => d.startMs));
-                          const maxEnd = Math.max(...ganttData.map((d) => d.endMs));
-                          const totalSpan = maxEnd - minStart || 1;
-                          const barHeight = 24;
-                          const labelWidth = 120;
-                          const chartWidth = 400;
-                          const svgWidth = labelWidth + chartWidth + 80;
-                          const svgHeight = ganttData.length * (barHeight + 8) + 30;
-                          const statusColor: Record<string, string> = {
-                            completed: '#3fb950',
-                            completed_restored: '#9be9a8',
-                            success: '#3fb950',
-                            completed_early: '#3fb950',
-                            failed: '#f85149',
-                            running: '#d29922',
-                            pending: '#8b949e',
-                            skipped: '#8b949e',
-                            cancelled: '#8b949e',
-                            noaction: '#8b949e',
-                          };
-
-                          return (
-                            <svg
-                              width={svgWidth}
-                              height={svgHeight}
-                              style={{ fontFamily: 'monospace', fontSize: '11px' }}
-                            >
-                              {ganttData.map((item, idx) => {
-                                const y = idx * (barHeight + 8) + 4;
-                                const barStart =
-                                  labelWidth +
-                                  ((item.startMs - minStart) / totalSpan) * chartWidth;
-                                const barW = Math.max(
-                                  2,
-                                  ((item.endMs - item.startMs) / totalSpan) * chartWidth,
-                                );
-                                const color =
-                                  statusColor[item.status] || statusColor.pending;
-                                const durationMs = item.endMs - item.startMs;
-                                const durLabel =
-                                  durationMs < 1000
-                                    ? `${Math.round(durationMs)}ms`
-                                    : durationMs < 60000
-                                      ? `${(durationMs / 1000).toFixed(1)}s`
-                                      : `${(durationMs / 60000).toFixed(1)}m`;
-                                return (
-                                  <g key={item.name}>
-                                    {/* Step name label */}
-                                    <text
-                                      x={labelWidth - 6}
-                                      y={y + barHeight / 2 + 4}
-                                      textAnchor="end"
-                                      fill="var(--text-muted)"
-                                    >
-                                      {item.name.length > 16
-                                        ? item.name.substring(0, 15) + '\u2026'
-                                        : item.name}
-                                    </text>
-                                    {/* Bar */}
-                                    <rect
-                                      x={barStart}
-                                      y={y}
-                                      width={barW}
-                                      height={barHeight}
-                                      rx={3}
-                                      fill={color}
-                                      opacity={0.85}
-                                    >
-                                      <title>
-                                        {item.name}: {durLabel} ({item.status})
-                                      </title>
-                                    </rect>
-                                    {/* Duration label */}
-                                    <text
-                                      x={barStart + barW + 4}
-                                      y={y + barHeight / 2 + 4}
-                                      fill="var(--text-dim)"
-                                      style={{ fontSize: '10px' }}
-                                    >
-                                      {durLabel}
-                                    </text>
-                                  </g>
-                                );
-                              })}
-                            </svg>
-                          );
-                        })()
-                      )}
-                    </div>
+                    <ExecutionTimeline names={stepNames} statuses={displayStatuses} finished={isCompleted} timings={stepTimings}
+                      streams={stepActorStreams} selected={selectedStep} onSelect={setSelectedStep} />
                   ) : (
-                    <ZoomableDag dagRef={dagRef} style={{ flex: 1 }} />
+                    <ZoomableDag key={executionId} dagRef={dagRef} style={{ flex: 1 }} />
                   )}
                 </div>
               )}
@@ -1581,12 +1468,10 @@ export default function ExecutionModal({
                         <span>{selectedStep}</span>
                         {selectedStepStatus && (
                           <span
-                            className={`step-status-badge ${selectedStepStatus}`}
+                            className={`step-status-badge ${displayStatuses[selectedStep] ?? selectedStepStatus}`}
                             style={{ marginLeft: '8px' }}
                           >
-                            {selectedStepStatus === 'completed_restored'
-                              ? 'completed (previous run)'
-                              : selectedStepStatus}
+                            {stepStatusLabel(displayStatuses[selectedStep] ?? selectedStepStatus, isCompleted)}
                           </span>
                         )}
                         {/* How long the step has been running (live) or took (final). */}
@@ -1749,6 +1634,10 @@ export default function ExecutionModal({
                       )}
                     </div>
 
+                    {reused && <p className="execution-reuse-note">This step did not run in this attempt. Its output and any trace shown come from the source run.</p>}
+                    {['failed', 'skipped', 'cancelled'].includes(selectedStepStatus ?? '') && stepProblem(selectedStep) &&
+                      <p className="execution-step-problem">{stepProblem(selectedStep)}</p>}
+
                     {/* Step Info: Type, Model, MCPs */}
                     {(selectedStepData || stepModelInfo || selectedStepSavedFiles.length > 0 || !!selectedStepTrace?.plans?.length) && (
                       <div
@@ -1907,7 +1796,7 @@ export default function ExecutionModal({
                           </div>
                         )}
 
-                        {selectedStep && (selectedStepData?.type?.toLowerCase() === 'prompt' || !!selectedStepTrace?.plans?.length) && (
+                        {selectedStep && ((!reused && selectedStepData?.type?.toLowerCase() === 'prompt') || !!selectedStepTrace?.plans?.length) && (
                           <AgentPlanPanel
                             key={`${executionId ?? historicalRun?.runId}:${selectedStep}`}
                             runId={executionId ?? historicalRun?.runId ?? runContext?.runId ?? null}
@@ -2060,6 +1949,7 @@ export default function ExecutionModal({
                                           )}
                                         </div>
                                         {/* Event-specific details */}
+                                        {entry.eventType === 'SystemNotification' && <div>{entry.notificationMessage}</div>}
                                         {entry.eventType === 'PreToolUse' && (
                                           <div style={{ color: 'var(--text-muted)', marginTop: '2px' }}>
                                             {entry.toolName && (
@@ -2098,7 +1988,7 @@ export default function ExecutionModal({
                                             )}
                                           </div>
                                         )}
-                                        {entry.eventType === 'PostToolUse' && (
+                                        {(entry.eventType === 'PostToolUse' || entry.eventType === 'PostToolUseFailure') && (
                                           <div style={{ color: 'var(--text-muted)', marginTop: '2px' }}>
                                             {entry.toolName && (
                                               <div>
@@ -3269,70 +3159,7 @@ export default function ExecutionModal({
                           )}
 
                         {/* Warnings */}
-                        {selectedStepTrace.warnings &&
-                          selectedStepTrace.warnings.length > 0 && (
-                            <div
-                              className="trace-section"
-                              style={{ marginBottom: '12px' }}
-                            >
-                              <div
-                                className="trace-section-header"
-                                onClick={() =>
-                                  toggleTraceSection('warnings')
-                                }
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '6px',
-                                  cursor: 'pointer',
-                                  padding: '6px 8px',
-                                  background: 'var(--surface)',
-                                  borderRadius: '4px',
-                                  marginBottom:
-                                    expandedTraceSections.warnings
-                                      ? '4px'
-                                      : '0',
-                                }}
-                              >
-                                <span
-                                  style={{
-                                    transform:
-                                      expandedTraceSections.warnings
-                                        ? 'rotate(90deg)'
-                                        : 'rotate(0deg)',
-                                    transition: 'transform 0.15s',
-                                  }}
-                                >
-                                  &#9654;
-                                </span>
-                                <span
-                                  style={{
-                                    fontWeight: 500,
-                                    color: 'var(--error)',
-                                  }}
-                                >
-                                  Warnings (
-                                  {selectedStepTrace.warnings.length})
-                                </span>
-                              </div>
-                              {expandedTraceSections.warnings && (
-                                <pre
-                                  style={{
-                                    background: 'var(--bg)',
-                                    padding: '8px',
-                                    borderRadius: '4px',
-                                    whiteSpace: 'pre-wrap',
-                                    fontSize: '11px',
-                                    color: 'var(--warning)',
-                                    maxHeight: '150px',
-                                    overflow: 'auto',
-                                  }}
-                                >
-                                  {selectedStepTrace.warnings.join('\n')}
-                                </pre>
-                              )}
-                            </div>
-                          )}
+                        {!!selectedStepTrace.warnings?.length && <TraceWarnings key={selectedStep} warnings={selectedStepTrace.warnings} />}
                       </div>
                     ) : (
                       /* Events Panel (default view) */
@@ -3459,7 +3286,7 @@ export default function ExecutionModal({
                           <div className="no-step-selected">
                             {eventSearchQuery
                               ? 'No events match the search'
-                              : 'No events yet for this step'}
+                              : reused ? 'No execution events in this attempt.' : 'No events yet for this step'}
                           </div>
                         ) : (
                           filteredStepEvents.map((event, i) => (
@@ -3491,21 +3318,27 @@ export default function ExecutionModal({
                   </>
                 ) : (
                   <div className="no-step-selected">
-                    Click a step in the DAG to view its events
+                    {stepNames.filter(name => stepStatuses[name] === 'failed').map(name => <button key={name}
+                      className="btn btn-sm execution-step-problem" onClick={() => setSelectedStep(name)}>
+                      Failed: {name}{stepProblem(name) ? ` — ${stepProblem(name)}` : ''}
+                    </button>)}
+                    <span>Select a step in the DAG or timeline to see its events and output.</span>
                   </div>
                 )}
               </div>
 
               {/* Output/Result Panel */}
-              <div className="execution-streaming" aria-live="polite">
+              <div className="execution-streaming" aria-live="polite" ref={outputRef} onScroll={e => {
+                const pane = e.currentTarget;
+                followOutputRef.current = pane.scrollHeight - pane.clientHeight - pane.scrollTop < 32;
+              }}>
                 <div className="streaming-header">
                   {isCompleted ? <Icons.Check /> : <Icons.Terminal />}
                   <span>
                     {selectedStep
-                      ? `Step Output: ${selectedStep}`
-                      : isCompleted
-                        ? 'Result'
-                        : 'Agent Output'}
+                      ? `${reused ? 'Reused Output' : 'Step Output'}: ${selectedStep}`
+                      : historicalRun && isCompleted ? 'Run result'
+                        : isCompleted && finalResult ? 'Last step output' : 'Combined run output'}
                   </span>
                   {selectedStep && isOutputTruncated(displayContent.content) && (
                     <span
@@ -3531,10 +3364,14 @@ export default function ExecutionModal({
                         gap: '8px',
                       }}
                     >
+                      {!hasStreamActivity && <div className="output-modes" role="group" aria-label="Output display">
+                        <button type="button" aria-pressed={!rawOutput} onClick={() => setRawOutput(false)}>Formatted</button>
+                        <button type="button" aria-pressed={rawOutput} onClick={() => setRawOutput(true)}>Raw</button>
+                      </div>}
                       <button
                         className="btn-icon"
                         onClick={copyContent}
-                        title="Copy to clipboard"
+                        title="Copy original output to clipboard"
                         style={{ padding: '4px 8px', fontSize: '12px' }}
                       >
                         <Icons.Copy />
@@ -3542,7 +3379,7 @@ export default function ExecutionModal({
                       <button
                         className="btn-icon"
                         onClick={downloadContent}
-                        title="Download as file"
+                        title="Download original output as a text file"
                         style={{ padding: '4px 8px', fontSize: '12px' }}
                       >
                         <Icons.Download />
@@ -3559,7 +3396,10 @@ export default function ExecutionModal({
                       ))}
                     </div>
                   ) : displayContent.content ? (
-                    <MarkdownContent markdown={displayContent.content} />
+                    rawOutput ? <pre className="run-output-raw">{displayContent.content}</pre>
+                      : !selectedStep && displayContent.source === 'streaming'
+                        ? <CombinedRunOutput key={executionId} raw={displayContent.content} streams={stepActorStreams} />
+                        : <MarkdownContent markdown={displayContent.content} />
                   ) : (
                     <span style={{ color: 'var(--text-dim)' }}>
                       {displayContent.emptyMessage ?? (status === 'running'
@@ -3569,7 +3409,6 @@ export default function ExecutionModal({
                         : 'No output captured')}
                     </span>
                   )}
-                  <div ref={streamingEndRef} />
                 </div>
               </div>
             </div>

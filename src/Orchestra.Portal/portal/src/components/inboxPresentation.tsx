@@ -39,6 +39,13 @@ export interface Snapshot {
 	history: Audit[];
 	rules: { id: string; expires: string; scope: InboxRequest }[];
 }
+/** Protected /attention projection. No decision handles or account data are needed on cards. */
+export interface InboxRunWait {
+	runId: string;
+	step: string;
+	server: string;
+	state: string;
+}
 export type Pane = 'pending' | 'rules' | 'activity';
 
 const labels: Record<string, string> = {

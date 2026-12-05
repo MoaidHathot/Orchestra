@@ -73,6 +73,34 @@ describe('MarkdownContent', () => {
     expect(screen.getByText('Result: {"ok":true}')).toBeInTheDocument();
   });
 
+  it('renders safe, distinct token types across JSON records and leaves surrounding Markdown intact', () => {
+    const markdown = '# Log\n{"s":"<img src=x>","b":true}\n[12,null]\nFinished **successfully**.';
+    const { container } = render(<MarkdownContent markdown={markdown} />);
+    expect(container.querySelectorAll('pre code.language-json')).toHaveLength(2);
+    expect(container.querySelector('.json-key')).toHaveTextContent('"s"');
+    expect(container.querySelector('.json-string')).toHaveTextContent('"<img src=x>"');
+    expect(container.querySelector('.json-number')).toHaveTextContent('12');
+    expect(container.querySelector('.json-boolean')).toHaveTextContent('true');
+    expect(container.querySelector('.json-null')).toHaveTextContent('null');
+    expect(container.querySelector('img')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Log' })).toBeVisible();
+    expect(container.querySelector('strong')).toHaveTextContent('successfully');
+  });
+
+  it('does not reinterpret JSON examples in non-JSON fences, or numeric Markdown links', () => {
+    const { container } = render(<MarkdownContent markdown={'~~~~text\n```\n{"x":1}\n~~~~\n\n[123](https://example.test/)'} />);
+    expect(container.querySelector('code.language-text')?.textContent).toContain('{"x":1}');
+    expect(container.querySelector('.json-key')).toBeNull();
+    expect(screen.getByRole('link', { name: '123' })).toHaveAttribute('href', 'https://example.test/');
+  });
+
+  it('keeps reference links across records and respects fenced code nested in a list', () => {
+    const { container } = render(<MarkdownContent markdown={'See [details][report].\n\n{"ok":true}\n\n- ```text\n  {"literal":1}\n  ```\n\n[report]: https://example.test/'} />);
+    expect(screen.getByRole('link', { name: 'details' })).toHaveAttribute('href', 'https://example.test/');
+    expect(container.querySelectorAll('code.language-json')).toHaveLength(1);
+    expect(container.querySelector('li code.language-text')?.textContent).toContain('{"literal":1}');
+  });
+
   it('supports single newlines for streamed model output', () => {
     const { container } = render(<MarkdownContent markdown={'line one\nline two'} />);
 

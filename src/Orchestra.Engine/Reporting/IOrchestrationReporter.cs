@@ -37,6 +37,8 @@ public interface IOrchestrationReporter
 	void ReportSessionInfo(string infoType, string message);
 
 	// MCP server lifecycle
+	/// <summary>Coarse pre-agent access check. Actual sign-in, approval and account details belong in the operator inbox.</summary>
+	void ReportMcpAccessCheck(string stepName, bool checking) { }
 	void ReportMcpServersLoaded(IReadOnlyList<McpServerStatusInfo> servers);
 	void ReportMcpServerStatusChanged(string serverName, string status);
 

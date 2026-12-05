@@ -560,6 +560,8 @@ public partial class OrchestrationExecutor
 			foreach (var (stepName, stepCheckpoint) in checkpoint.CompletedSteps)
 			{
 				var result = stepCheckpoint.ToExecutionResult();
+				if (retryMetadata is not null)
+					result = result with { RestoredFromRunId = retryMetadata.RetriedFromRunId };
 				foreach (var savedFile in result.SavedFiles)
 				{
 					tempFileStore?.RegisterFileForStep(stepName, savedFile, includeInAllFiles: true);
@@ -570,8 +572,8 @@ public partial class OrchestrationExecutor
 				// Build a step record for the restored step
 				if (allSteps.TryGetValue(stepName, out var step))
 				{
-					var record = BuildStepRecord(step, result, effectiveParams, checkpoint.StartedAt,
-						completedAt: checkpoint.CheckpointedAt, restored: stepCheckpoint);
+					var record = BuildStepRecord(step, result, effectiveParams, stepCheckpoint.SourceStartedAt ?? checkpoint.StartedAt,
+						completedAt: stepCheckpoint.SourceCompletedAt ?? checkpoint.CheckpointedAt, restored: stepCheckpoint);
 					stepRecords[stepName] = record;
 					allStepRecords[stepName] = record;
 					// Publish restored checkpoint records so resumed runs surface their
@@ -1122,6 +1124,7 @@ public partial class OrchestrationExecutor
 		{
 			RunId = runId,
 			OrchestrationName = orchestration.Name,
+			OrchestrationVersion = orchestration.Version,
 			StartedAt = runStartedAt,
 			CompletedAt = runCompletedAt,
 			Status = orchestrationResult.Status,
@@ -2027,6 +2030,7 @@ public partial class OrchestrationExecutor
 		{
 			StepName = step.Name,
 			Status = result.Status,
+			RestoredFromRunId = result.RestoredFromRunId,
 			StartedAt = startedAt,
 			CompletedAt = completedAt ?? DateTimeOffset.UtcNow,
 			Content = result.Content,
@@ -2306,6 +2310,7 @@ public partial class OrchestrationExecutor
 	{
 		StepName = record.StepName,
 		Status = record.Status,
+		RestoredFromRunId = record.RestoredFromRunId,
 		StartedAt = record.StartedAt,
 		CompletedAt = record.CompletedAt,
 		Content = record.Content,
@@ -2679,7 +2684,7 @@ public partial class OrchestrationExecutor
 
 		foreach (var record in stepRecords)
 		{
-			if (record.Usage is null)
+			if (record.Usage is null || record.RestoredFromRunId is not null)
 				continue;
 			hasUsage = true;
 

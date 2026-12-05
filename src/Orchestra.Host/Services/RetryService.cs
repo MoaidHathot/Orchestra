@@ -169,6 +169,9 @@ public static class RetryService
 
 			completedSteps[stepName] = new CheckpointStepResult
 			{
+				RestoredFromRunId = sourceRun.RunId,
+				SourceStartedAt = stepRecord.StartedAt,
+				SourceCompletedAt = stepRecord.CompletedAt,
 				Status = stepRecord.Status,
 				Content = stepRecord.Content,
 				RawContent = stepRecord.RawContent,
@@ -187,6 +190,9 @@ public static class RetryService
 				SavedFiles = stepRecord.SavedFiles,
 				RetryHistory = stepRecord.RetryHistory,
 				ErrorCategory = stepRecord.ErrorCategory,
+				ChildExecutionId = stepRecord.ChildExecutionId,
+				ChildOrchestrationName = stepRecord.ChildOrchestrationName,
+				ChildStatus = stepRecord.ChildStatus,
 			};
 		}
 

@@ -122,12 +122,16 @@ public sealed partial class SseReporter : IOrchestrationReporter, IDisposable
 
 	// Authoritative state — survives circular-buffer eviction.
 	private readonly Dictionary<string, MutableStepState> _stepStates = new(StringComparer.Ordinal);
+	private readonly HashSet<string> _mcpAccessChecks = new(StringComparer.Ordinal);
+	public string[] McpAccessChecks { get { lock (_lock) return _isCompleted ? [] : [.. _mcpAccessChecks]; } }
 	private string? _executionId;
 	private string? _orchestrationId;
 	private string? _orchestrationName;
 	private DateTimeOffset? _startedAt;
 	private string? _runStatus;
 	private string? _triggeredBy;
+	private string? _retriedFromRunId;
+	private string? _retryMode;
 	private Dictionary<string, string>? _parameters;
 	private JsonElement? _runContext;
 
@@ -769,6 +773,8 @@ public sealed partial class SseReporter : IOrchestrationReporter, IDisposable
 		});
 	}
 
+	public void ReportMcpAccessCheck(string stepName, bool checking) => Write("step-mcp-access", new { stepName, checking });
+
 	public void ReportMcpServerStatusChanged(string serverName, string status)
 	{
 		Write("mcp-server-status-changed", new { serverName, status });
@@ -823,8 +829,9 @@ public sealed partial class SseReporter : IOrchestrationReporter, IDisposable
 	}
 
 	public void ReportAuditLogEntry(string stepName, AuditLogEntry entry)
-	{
-		Write("audit-log", new
+		=> Write("audit-log", ProjectAuditEntry(stepName, entry));
+
+	internal static object ProjectAuditEntry(string stepName, AuditLogEntry entry) => new
 		{
 			stepName,
 			sequence = entry.Sequence,
@@ -857,8 +864,7 @@ public sealed partial class SseReporter : IOrchestrationReporter, IDisposable
 			permissionTarget = entry.PermissionTarget,
 			permissionToolCallId = entry.PermissionToolCallId,
 			permissionDecisionReason = entry.PermissionDecisionReason,
-		});
-	}
+		};
 
 	public void ReportStepStatusSet(string stepName, string status, string reason)
 	{
@@ -1027,6 +1033,7 @@ public sealed partial class SseReporter : IOrchestrationReporter, IDisposable
 			kv => new
 			{
 				status = kv.Value.Status.ToString(),
+				restoredFromRunId = kv.Value.RestoredFromRunId,
 				contentPreview = kv.Value.Content.Length > 1000
 					? kv.Value.Content[..1000] + "..."
 					: kv.Value.Content,
@@ -1137,6 +1144,10 @@ public sealed partial class SseReporter : IOrchestrationReporter, IDisposable
 			_runStatus ??= "Running";
 		}
 	}
+
+	/// <summary>Seed retry provenance before publishing the run. The initiating and attaching clients share the same state.</summary>
+	public void ReportRetryStarted(string executionId, string retriedFromRunId, string retryMode, IEnumerable<string> stepsRestored)
+		=> Write("execution-started", new { executionId, retriedFromRunId, retryMode, stepsRestored });
 
 	private void Write(string eventType, object data)
 	{
@@ -1265,6 +1276,9 @@ public sealed partial class SseReporter : IOrchestrationReporter, IDisposable
 			StartedAt = _startedAt,
 			Status = _runStatus,
 			TriggeredBy = _triggeredBy,
+			RetriedFromRunId = _retriedFromRunId,
+			RetryMode = _retryMode,
+			McpAccessChecks = _isCompleted ? [] : [.. _mcpAccessChecks],
 			Parameters = _parameters is null
 				? null
 				: new Dictionary<string, string>(_parameters),
@@ -1287,6 +1301,29 @@ public sealed partial class SseReporter : IOrchestrationReporter, IDisposable
 		{
 			switch (eventType)
 			{
+				case "step-mcp-access":
+					{
+						using var doc = JsonDocument.Parse(json);
+						if (GetString(doc.RootElement, "stepName") is { } stepName)
+						{
+							if (doc.RootElement.GetProperty("checking").GetBoolean()) _mcpAccessChecks.Add(stepName);
+							else _mcpAccessChecks.Remove(stepName);
+						}
+					}
+					break;
+				case "execution-started":
+					{
+						using var doc = JsonDocument.Parse(json);
+						var root = doc.RootElement;
+						_executionId = GetString(root, "executionId");
+						_retriedFromRunId = GetString(root, "retriedFromRunId");
+						_retryMode = GetString(root, "retryMode");
+						foreach (var name in root.GetProperty("stepsRestored").EnumerateArray())
+							if (name.GetString() is { } stepName)
+								GetOrAddStep(stepName).Status = "completed_restored";
+					}
+					break;
+
 				case "run-context":
 					{
 						using var doc = JsonDocument.Parse(json);
@@ -1309,6 +1346,7 @@ public sealed partial class SseReporter : IOrchestrationReporter, IDisposable
 						if (stepName is null)
 							break;
 						var state = GetOrAddStep(stepName);
+						if (state.Status == "completed_restored") state.Output = null;
 						state.Status = "running";
 						state.ResetPlans();
 						state.StartedAt ??= TryGetDateTime(doc.RootElement, "startedAt") ?? DateTimeOffset.UtcNow;
@@ -1376,7 +1414,7 @@ public sealed partial class SseReporter : IOrchestrationReporter, IDisposable
 						if (status is null)
 							break;
 						var state = GetOrAddStep(stepName);
-						state.Status = status.ToLowerInvariant();
+						state.Status = NormalizeFinalStatus(status);
 					}
 					break;
 
@@ -1532,7 +1570,8 @@ public sealed partial class SseReporter : IOrchestrationReporter, IDisposable
 								var state = GetOrAddStep(stepName);
 								var status = GetString(entry.Value, "status");
 								if (status is not null)
-									state.Status = NormalizeFinalStatus(status);
+									state.Status = status == "Succeeded" && GetString(entry.Value, "restoredFromRunId") is not null
+										? "completed_restored" : NormalizeFinalStatus(status);
 								state.Error ??= GetString(entry.Value, "error");
 								state.ContentPreview ??= GetString(entry.Value, "contentPreview");
 							}

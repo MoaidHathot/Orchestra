@@ -19,6 +19,7 @@ export interface LogEvent {
 
 export function formatLogContent(log: LogEvent): string {
   if (log.type === 'step-started') return 'Step started';
+  if (log.type === 'step-mcp-access') return log.checking ? 'Checking managed MCP access before starting the agent.' : 'MCP access check ended.';
   if (log.type === 'step-process') {
     const pid = typeof log.processId === 'number' ? ` (pid ${log.processId})` : '';
     const fileName = typeof log.fileName === 'string' ? log.fileName : 'process';
@@ -31,6 +32,7 @@ export function formatLogContent(log: LogEvent): string {
     return 'Completed';
   }
   if (log.type === 'step-error') return log.error || '';
+  if (log.type === 'step-skipped' || log.type === 'step-cancelled') return String(log.reason ?? log.error ?? (log.type === 'step-skipped' ? 'Skipped' : 'Cancelled'));
   if (log.type === 'saved-file') return `Saved file: ${String(log.filePath || '')}`;
   if (log.type === 'tool-started') return `Tool: ${log.toolName}`;
   if (log.type === 'tool-completed') return `Tool ${log.toolName}: ${log.success ? 'success' : 'failed'}`;

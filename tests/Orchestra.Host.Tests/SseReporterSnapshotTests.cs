@@ -26,6 +26,52 @@ public class SseReporterSnapshotTests : IDisposable
 	public void Dispose() => _reporter.Dispose();
 
 	[Fact]
+	public void ParallelMcpAccessChecks_SurviveReplayEviction_AndClearIndependently()
+	{
+		using var reporter = new SseReporter(null, new SseOptions { MaxAccumulatedEvents = 2 }, Microsoft.Extensions.Logging.Abstractions.NullLogger<SseReporter>.Instance);
+		reporter.ReportMcpAccessCheck("left", true);
+		reporter.ReportMcpAccessCheck("right", true);
+		reporter.ReportContentDelta("other", "a"); reporter.ReportContentDelta("other", "b");
+		var attached = reporter.SubscribeWithSnapshot(0);
+		attached.ReplayTruncated.Should().BeTrue();
+		attached.Snapshot.McpAccessChecks.Should().BeEquivalentTo(["left", "right"]);
+		reporter.ReportMcpAccessCheck("left", false);
+		reporter.McpAccessChecks.Should().Equal("right");
+		reporter.Complete();
+		reporter.GetCurrentSnapshot().McpAccessChecks.Should().BeEmpty();
+	}
+
+	[Fact]
+	public void RetryProvenance_SurvivesReplayEvictionAndFinalReconciliation_ButNotAnActualRerun()
+	{
+		using var reporter = new SseReporter(null, new SseOptions { MaxAccumulatedEvents = 2 }, Microsoft.Extensions.Logging.Abstractions.NullLogger<SseReporter>.Instance);
+		reporter.ReportRetryStarted("new", "source", "from-step:work", ["cached", "loop-target"]);
+		reporter.ReportStepOutput("cached", "saved");
+		reporter.ReportStepStarted("loop-target");
+		reporter.ReportStepStarted("work");
+		var sub = reporter.SubscribeWithSnapshot(0);
+		sub.ReplayTruncated.Should().BeTrue();
+		sub.Snapshot.RetriedFromRunId.Should().Be("source");
+		sub.Snapshot.RetryMode.Should().Be("from-step:work");
+		sub.Snapshot.Steps["cached"].Status.Should().Be("completed_restored");
+		sub.Snapshot.Steps["cached"].Output.Should().Be("saved");
+		sub.Snapshot.Steps["cached"].StartedAt.Should().BeNull();
+		sub.Snapshot.Steps["loop-target"].Status.Should().Be("running");
+		reporter.ReportOrchestrationDone(new OrchestrationResult
+		{
+			Status = ExecutionStatus.Succeeded, Results = new Dictionary<string, ExecutionResult>(),
+			StepResults = new Dictionary<string, ExecutionResult> {
+				["cached"] = ExecutionResult.Succeeded("saved") with { RestoredFromRunId = "source" },
+				["loop-target"] = ExecutionResult.Succeeded("new"), ["work"] = ExecutionResult.Succeeded("done"),
+			},
+		});
+		var final = reporter.GetCurrentSnapshot();
+		final.Steps["cached"].Status.Should().Be("completed_restored");
+		final.Steps["loop-target"].Status.Should().Be("completed");
+		final.Steps["work"].Status.Should().Be("completed");
+	}
+
+	[Fact]
 	public void GetCurrentSnapshot_OnFreshReporter_ReturnsEmptyState()
 	{
 		var snap = _reporter.GetCurrentSnapshot();

@@ -40,6 +40,8 @@ public record ExecutionResult
 {
 	public required string Content { get; init; }
 	public required ExecutionStatus Status { get; init; }
+	/// <summary>When a retry reused this result, identifies the source run without changing execution status.</summary>
+	public string? RestoredFromRunId { get; init; }
 	public string? ErrorMessage { get; init; }
 
 	/// <summary>

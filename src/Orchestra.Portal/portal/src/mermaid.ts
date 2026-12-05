@@ -1,5 +1,6 @@
 import mermaid from 'mermaid';
 import type { Orchestration, Step } from './types';
+import { stepStatusLabel } from './utils';
 
 /**
  * Extended step shape used at runtime by the DAG renderer.
@@ -177,8 +178,8 @@ function renderDagError(err: unknown, container: HTMLElement): void {
       `The application has been updated since this page was loaded.</div>` +
       `<button class="btn btn-sm" onclick="location.reload()">Reload Page</button></div>`;
   } else {
-    container.innerHTML =
-      `<div class="empty-state"><div class="empty-text">Failed to render DAG: ${msg}</div></div>`;
+    container.innerHTML = '<div class="empty-state"><div class="empty-text"></div></div>';
+    container.querySelector('.empty-text')!.textContent = `Failed to render DAG: ${msg}`;
   }
 }
 
@@ -268,9 +269,13 @@ function attachSvgHandlers(
   stepNameToId: Map<string, string>,
   onNodeClick?: (stepName: string) => void,
   selectedStep?: string,
+  stepStatuses?: Record<string, string>,
+  finished = false,
 ): void {
+  const svgElement = container.querySelector('svg');
+  if (!svgElement) return;
   // Capture-phase interceptor to block accidental navigation
-  container.addEventListener(
+  svgElement.addEventListener(
     'click',
     (e: Event) => {
       const target = e.target as HTMLElement;
@@ -291,9 +296,6 @@ function attachSvgHandlers(
 
   if (!onNodeClick) return;
 
-  const svgElement = container.querySelector('svg');
-  if (!svgElement) return;
-
   const nodes = svgElement.querySelectorAll('.node');
   nodes.forEach((node) => {
     const nodeId = node.id?.replace('flowchart-', '').replace(/-\d+$/, '');
@@ -301,6 +303,24 @@ function attachSvgHandlers(
 
     if (stepName) {
       (node as HTMLElement).style.cursor = 'pointer';
+      node.setAttribute('role', 'button');
+      node.setAttribute('tabindex', '0');
+      const description = stepStatuses ? `${stepName}: ${stepStatusLabel(stepStatuses[stepName] ?? 'pending', finished)}` : stepName;
+      node.setAttribute('aria-label', description);
+      const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+      title.textContent = description;
+      node.prepend(title);
+      if (stepStatuses) {
+        node.setAttribute('data-step', stepName);
+        node.setAttribute('aria-pressed', String(stepName === (container.dataset.selectedStep || selectedStep)));
+      }
+      node.addEventListener('keydown', (event) => {
+        const key = (event as KeyboardEvent).key;
+        if (key === 'Enter' || key === ' ') {
+          event.preventDefault();
+          onNodeClick(stepName);
+        }
+      });
 
       // Highlight selected step
       if (selectedStep === stepName) {
@@ -572,6 +592,7 @@ export function generateExecutionDagCode(
   const stepTypeMap = new Map<string, string>(); // safeId -> stepType
   const statusGroups: Record<string, string[]> = {
     pending: [],
+    waiting_access: [],
     running: [],
     completed: [],
     completedRestored: [],
@@ -602,6 +623,9 @@ export function generateExecutionDagCode(
     const status = stepStatuses[stepName] || 'pending';
     let statusIcon = '';
     switch (status) {
+      case 'waiting_access':
+        statusIcon = ' · Access needed';
+        break;
       case 'running':
         statusIcon = ' ...';
         break;
@@ -609,7 +633,7 @@ export function generateExecutionDagCode(
         statusIcon = ' \u2713'; // ✓
         break;
       case 'completed_restored':
-        statusIcon = ' \u2713\u21BA'; // ✓↺
+        statusIcon = ' \u2713\u21BA Reused';
         break;
       case 'failed':
         statusIcon = ' \u2717'; // ✗
@@ -724,8 +748,9 @@ export function generateExecutionDagCode(
   // Status-based styling
   mermaidCode += '\n  classDef pending fill:#21262d,stroke:#484f58,color:#8b949e\n';
   mermaidCode += '  classDef running fill:#0d2847,stroke:#58a6ff,color:#58a6ff\n';
+  mermaidCode += '  classDef waiting_access fill:#352a12,stroke:#d29922,color:#f2cc60\n';
   mermaidCode += '  classDef completed fill:#0d331a,stroke:#3fb950,color:#3fb950\n';
-  mermaidCode += '  classDef completedRestored fill:#10291d,stroke:#3fb950,color:#9be9a8\n';
+  mermaidCode += '  classDef completedRestored fill:#10332f,stroke:#65bdae,color:#94e5d7,stroke-dasharray:5 3\n';
   mermaidCode += '  classDef failed fill:#3d1418,stroke:#f85149,color:#f85149\n';
   mermaidCode += '  classDef cancelled fill:#3d2e0d,stroke:#d29922,color:#d29922\n';
   mermaidCode += '  classDef skipped fill:#21262d,stroke:#484f58,color:#6e7681\n';
@@ -752,6 +777,9 @@ export function generateExecutionDagCode(
 // ---------------------------------------------------------------------------
 // renderExecutionDag -- renders a DAG with execution status coloring
 // ---------------------------------------------------------------------------
+let nextExecutionRender = 0;
+const latestExecutionRender = new WeakMap<HTMLElement, number>();
+
 export async function renderExecutionDag(
   orchestration: Orchestration,
   stepStatuses: Record<string, string>,
@@ -759,7 +787,10 @@ export async function renderExecutionDag(
   onNodeClick?: (stepName: string) => void,
   selectedStep?: string,
   activeSubagentCounts: Record<string, number> = {},
+  finished = false,
 ): Promise<void> {
+  const renderId = ++nextExecutionRender;
+  latestExecutionRender.set(container, renderId);
   const steps = orchestration?.steps;
   if (!steps || steps.length === 0) {
     container.innerHTML =
@@ -776,7 +807,8 @@ export async function renderExecutionDag(
   try {
     mermaid.initialize(getMermaidConfig());
 
-    const { svg } = await mermaid.render('exec-dag-' + Date.now(), mermaidCode);
+    const { svg } = await mermaid.render('exec-dag-' + renderId, mermaidCode);
+    if (latestExecutionRender.get(container) !== renderId) return;
     container.innerHTML = svg;
 
     // Apply type accent borders post-render
@@ -785,8 +817,9 @@ export async function renderExecutionDag(
       applyTypeAccentBorders(svgEl, stepTypeMap, stepNameToId);
     }
 
-    attachSvgHandlers(container, stepNameToId, onNodeClick, selectedStep);
+    attachSvgHandlers(container, stepNameToId, onNodeClick, selectedStep, stepStatuses, finished);
   } catch (err) {
+    if (latestExecutionRender.get(container) !== renderId) return;
     console.error('Mermaid render error:', err);
     renderDagError(err, container);
   }

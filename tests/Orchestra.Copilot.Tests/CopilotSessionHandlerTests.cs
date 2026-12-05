@@ -22,6 +22,57 @@ public class CopilotSessionHandlerTests
 		_handler = new CopilotSessionHandler(_channel.Writer, _reporter, RequestedModel, _done);
 	}
 
+	[Fact]
+	public void ToolArgumentFragments_AndAccountingCheckpoints_DoNotGenerateWarningsOrChangeOutput()
+	{
+		var fragment = new AssistantToolCallDeltaEvent { Data = new() { ToolCallId = "call", InputDelta = "partial argument" } };
+		for (var i = 0; i < 3000; i++) _handler.HandleEvent(fragment);
+		_handler.HandleEvent(new ModelCallStartEvent { Data = new() { TurnId = "turn" } });
+		_handler.HandleEvent(new ModelCallFinalResultEvent { Data = new() { Model = "test", Result = ModelCallFinalResult.Success } });
+		foreach (var kind in new[] { "session.usage_record", "session.tool_baseline" })
+			_handler.HandleEvent(SessionEvent.FromJson(System.Text.Json.JsonSerializer.Serialize(new { type = kind, data = new { } })));
+
+		_channel.Reader.TryRead(out _).Should().BeFalse();
+		_handler.FinalContent.Should().BeNullOrEmpty();
+		_done.Task.IsCompleted.Should().BeFalse();
+	}
+
+	[Fact]
+	public void FutureWireEvents_KeepDistinctNames_WarnOncePerName_AndDoNotDisclosePayloads()
+	{
+		foreach (var kind in new[] { "future.one", "future.one", "future.two" })
+			_handler.HandleEvent(SessionEvent.FromJson(System.Text.Json.JsonSerializer.Serialize(new { type = kind, data = new { secret = "private" } })));
+		var warnings = new List<string?>();
+		while (_channel.Reader.TryRead(out var evt))
+		{
+			evt.Type.Should().Be(AgentEventType.Warning);
+			evt.DiagnosticType.Should().Be("unhandled_sdk_event");
+			warnings.Add(evt.ErrorMessage);
+		}
+		warnings.Should().Equal("Unhandled SDK event: future.one", "Unhandled SDK event: future.two");
+		_done.Task.IsCompleted.Should().BeFalse();
+	}
+
+	[Fact]
+	public async Task RuntimeNotices_ReachTheStepAndItsAudit_WithoutFailingItOrPublishingCredentials()
+	{
+		_handler.HandleEvent(new SessionMcpServerToolsLoadedEvent { Data = new() { ServerName = "mail", ToolCount = 8 } });
+		_handler.HandleEvent(new AssistantTurnRetryEvent { Data = new() { TurnId = "t1", Model = "test", Reason = "rate limit" } });
+		_handler.HandleEvent(new McpOauthRequiredEvent { Data = new() { ServerName = "mail", ServerUrl = "https://private.example",
+			RequestId = "request", Reason = McpOauthRequestReason.Refresh, ResourceMetadata = "sensitive metadata" } });
+		_handler.HandleEvent(new ModelCallFinalResultEvent { Data = new() { Model = "test", Result = ModelCallFinalResult.Http429 } });
+		_channel.Writer.Complete();
+		var processor = new AgentEventProcessor(_reporter, "discover-mail");
+		await processor.ProcessEventsAsync(_channel.Reader.ReadAllAsync());
+		processor.BuildTrace(null, null).Warnings.Should().BeEmpty();
+		processor.AuditLog.Should().HaveCount(4).And.OnlyContain(e => e.EventType == AuditEventType.SystemNotification);
+		_reporter.Received(1).ReportSystemNotification("discover-mail", "session.mcp_server_tools_loaded", Arg.Is<string>(s => s.Contains("8 tools")));
+		processor.AuditLog.Select(e => e.NotificationMessage).Should().Contain(s => s != null && s.Contains("rate limit"));
+		var auth = processor.AuditLog.Single(e => e.NotificationKind == "mcp.oauth_required");
+		auth.NotificationMessage.Should().Contain("mail").And.NotContain("private.example").And.NotContain("sensitive");
+		_done.Task.IsCompleted.Should().BeFalse();
+	}
+
 	#region Test Data Helpers
 
 	private static SessionStartEvent CreateSessionStartEvent(string selectedModel = "claude-opus-4.5") => new()

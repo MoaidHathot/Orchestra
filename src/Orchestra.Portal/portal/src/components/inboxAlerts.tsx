@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { actionable, label } from './inboxPresentation';
+import { actionable, label, type InboxRunWait } from './inboxPresentation';
 
 export const inboxRoute = '#authentication-inbox';
 const preferenceKey = 'orchestra.inbox.browser-alerts.v1';
@@ -56,12 +56,15 @@ export async function showBrowserAlert(state: string, tag: string) {
 	};
 }
 
-export function useInboxAlerts(session: string | null, open: boolean) {
+const noWaits: InboxRunWait[] = [];
+
+export function useInboxAlerts(session: string | null, open: boolean, revision = 0, onExpired?: () => void) {
 	const [delivery, setDelivery] = useState<Status | null>(null);
 	const [browserOn, setBrowserOn] = useState(browserOptIn);
 	const [browserPermission, setBrowserPermission] = useState(permission);
 	const [notice, setNotice] = useState('');
 	const [pendingCount, setPendingCount] = useState(0);
+	const [waits, setWaits] = useState<InboxRunWait[]>(noWaits);
 	const [feedback, setFeedback] = useState('');
 	const [settingsUnavailable, setSettingsUnavailable] = useState(false);
 	const [working, setWorking] = useState(false);
@@ -117,10 +120,15 @@ export function useInboxAlerts(session: string | null, open: boolean) {
 			clearTimeout(timer);
 		};
 	}, [session, open, request]);
-	const canPoll = !session || delivery !== null;
+	const deliveryKnown = delivery !== null;
 	useEffect(() => {
-		if (!canPoll) return;
 		const c = new AbortController();
+		function clearAttention() {
+			setWaits(noWaits);
+			setPendingCount(0);
+			setNotice(previous => actionable(previous) ? '' : previous);
+		}
+		if (!session) clearAttention();
 		let timer: ReturnType<typeof setTimeout>;
 		async function read() {
 			try {
@@ -135,15 +143,27 @@ export function useInboxAlerts(session: string | null, open: boolean) {
 						headers: session ? { 'X-Orchestra-Inbox-Session': session } : {},
 					},
 				);
-				if (!res.ok || c.signal.aborted) return;
+				if (c.signal.aborted) return;
+				if (!res.ok) {
+					clearAttention();
+					if (session && res.status === 401) onExpired?.();
+					return;
+				}
 				const value = (await res.json()) as {
 					instance: string;
 					pendingCount?: number;
+					waits?: InboxRunWait[];
 					notices: { sequence: number; state: string }[];
 				};
 				if (c.signal.aborted) return;
 				setPendingCount(value.pendingCount ?? 0);
+				const next = session && value.waits?.length ? value.waits : noWaits;
+				setWaits(previous => previous.length === next.length && previous.every((w, i) =>
+					w.runId === next[i].runId && w.step === next[i].step && w.server === next[i].server && w.state === next[i].state) ? previous : next);
 				if (value.pendingCount === 0) setNotice((prev) => (actionable(prev) ? '' : prev));
+				// Run waits work even when desktop settings are unavailable. Don't consume the
+				// notification cursor until we know which delivery channel should handle it.
+				if (session && !deliveryKnown) return;
 				const same = value.instance === prev.instance;
 				cursor.current = { instance: value.instance, sequence: same ? prev.sequence : 0 };
 				for (const n of value.notices) {
@@ -169,7 +189,7 @@ export function useInboxAlerts(session: string | null, open: boolean) {
 					/* optional storage */
 				}
 			} catch {
-				/* Keep polling after a reconnect. */
+				if (!c.signal.aborted) clearAttention();
 			} finally {
 				if (!c.signal.aborted) timer = setTimeout(read, 3000);
 			}
@@ -179,7 +199,7 @@ export function useInboxAlerts(session: string | null, open: boolean) {
 			c.abort();
 			clearTimeout(timer);
 		};
-	}, [session, canPoll]);
+	}, [session, revision, onExpired, deliveryKnown]);
 	useEffect(() => {
 		function sync() {
 			setBrowserOn(browserOptIn());
@@ -242,6 +262,7 @@ export function useInboxAlerts(session: string | null, open: boolean) {
 	return {
 		notice,
 		pendingCount,
+		waits: session ? waits : noWaits,
 		clearNotice: () => setNotice(''),
 		enabled,
 		ready: delivery !== null,

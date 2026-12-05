@@ -62,7 +62,8 @@ public static class AuthenticationInboxApi
 			http.Items[Reviewer] = reviewer; return await next(invocation);
 		});
 		control.MapGet("", (AuthenticationInbox inbox, long? before) => Results.Ok(inbox.Snapshot(before ?? long.MaxValue)));
-		control.MapGet("/attention", (AuthenticationInbox inbox, string? instance, long? after) => Results.Ok(new { inbox.Instance, inbox.PendingCount, notices = inbox.NoticesSince(instance, after ?? 0) }));
+		control.MapGet("/attention", (AuthenticationInbox inbox, string? instance, long? after) => Results.Ok(inbox.Attention(instance, after ?? 0)));
+		control.MapGet("/runs/{runId}/pending", (string runId, AuthenticationInbox inbox) => Results.Ok(inbox.PendingForRun(runId)));
 		control.MapGet("/notifications", (DesktopInboxAlerts alerts) => Results.Ok(alerts.Status));
 		control.MapPost("/notifications", (AlertPreference preference, DesktopInboxAlerts alerts) => Results.Ok(alerts.Configure(preference.Enabled)));
 		control.MapPost("/notifications/test", async (DesktopInboxAlerts alerts, CancellationToken token) => Results.Ok(await alerts.TestAsync(token)));

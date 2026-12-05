@@ -353,6 +353,8 @@ export interface AuditLogEntry {
   additionalContext?: string;
   sessionSource?: string;
   sessionEndReason?: string;
+  notificationKind?: string;
+  notificationMessage?: string;
 }
 
 export interface AgentPlanRevision {
@@ -437,6 +439,7 @@ export interface ActiveData {
 }
 
 export interface ActiveExecution {
+  mcpAccessChecks?: string[];
   executionId: string;
   orchestrationId: string;
   orchestrationName: string;
@@ -514,6 +517,7 @@ export interface StepTiming {
 }
 
 export interface ExecutionModalState {
+  mcpAccessChecks?: string[];
   open: boolean;
   orchestration: Orchestration | null;
   executionId: string | null;
@@ -861,7 +865,10 @@ export interface SnapshotStepState {
  * by the REST <c>GET /api/execution/{id}/state</c> endpoint.
  */
 export interface ExecutionStateSnapshot {
+  mcpAccessChecks?: string[];
   executionId?: string | null;
+  retriedFromRunId?: string | null;
+  retryMode?: string | null;
   orchestrationId?: string | null;
   orchestrationName?: string | null;
   startedAt?: string | null;

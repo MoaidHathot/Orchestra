@@ -29,6 +29,8 @@ public class AgentPlanUiTests
 		var run = new PlanRunIdentity("browser-run", "plan-browser", "1", "manual", DateTimeOffset.UtcNow);
 		reporter.SetExecutionContext(run.RunId, "plan-browser", "plan-browser", run.StartedAt, "manual", []);
 		reporter.ReportStepStarted("work");
+		reporter.ReportAuditLogEntry("work", new() { Sequence = 0, Timestamp = run.StartedAt,
+			EventType = AuditEventType.SystemNotification, NotificationMessage = "Checking available tools." });
 		AgentPlanRevision Revision(long number, string status) => new()
 		{
 			Run = run,
@@ -106,6 +108,8 @@ public class AgentPlanUiTests
 				await page.GotoAsync(app.Urls.Single());
 				await page.Locator(".orch-card").Filter(new() { HasText = run.RunId }).ClickAsync();
 				await page.Locator(".node").Filter(new() { HasText = "work" }).First.ClickAsync();
+				// The same entry was in both the authoritative snapshot and its replay.
+				await Assertions.Expect(page.GetByText("Audit Log (1)", new() { Exact = true })).ToBeVisibleAsync();
 				await Assertions.Expect(page.GetByText("0 of 1 tasks completed")).ToBeVisibleAsync();
 				await Assertions.Expect(page.GetByRole(AriaRole.Checkbox, new() { Name = "Verify behavior" })).ToBeDisabledAsync();
 				var final = Revision(2, "completed");

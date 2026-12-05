@@ -11,6 +11,8 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Playwright;
 using Orchestra.Engine;
+using Orchestra.Host.Hosting;
+using Orchestra.Host.Registry;
 using Orchestra.Host.Mcp;
 using Xunit;
 
@@ -20,6 +22,78 @@ namespace Orchestra.Portal.E2E;
 [Collection("inbox-isolated-environment")]
 public class AuthenticationInboxUiTests
 {
+	[Fact]
+	public async Task CardAndExecution_ReviewOnlyThisRunsAccess_AndReturnToItsLiveStream()
+	{
+		var dir = Directory.CreateTempSubdirectory("orchestra-run-inbox-").FullName;
+		try
+		{
+			File.WriteAllText(Path.Combine(dir, "orchestra.json"), "{}");
+			File.WriteAllText(Path.Combine(dir, "portal-onboarding.json"), "{\"showWelcome\":false}");
+			await using var factory = new Factory(dir, managedRuns: true);
+			factory.UseKestrel(0); using var http = factory.CreateClient();
+			var inbox = factory.Services.GetRequiredService<AuthenticationInbox>();
+			var profile = new PortalProfile(Path.Combine(dir, "orchestra.json"), Path.Combine(dir, "local"));
+			await using var instance = new PortalInstance();
+			instance.Claim(profile, false, factory.Services.GetRequiredService<IHostApplicationLifetime>(), () => 0, inbox);
+			instance.Ready([http.BaseAddress!.ToString()]);
+			var launch = (await profile.LaunchPageAsync((await profile.ContactAsync(false, default))!, default))!;
+			var servers = OrchestrationParser.ParseMcps("""{"mcps":[{"name":"workiq","type":"remote","endpoint":"https://work.example.test/mcp","allowedTools":["ask"],"auth":{"approvalInbox":true,"type":"entra","clientId":"10000000-0000-0000-0000-000000000001","tenantId":"11111111-2222-3333-4444-555555555555","scopes":["resource/read"]}}]}""");
+			await factory.Services.GetRequiredService<McpManager>().InitializeAsync(servers);
+			var registry = factory.Services.GetRequiredService<OrchestrationRegistry>();
+			registry.GlobalMcps = servers;
+			var wf = registry.RegisterFromJson("""{"name":"access-fixture","description":"fixture","steps":[{"name":"search","type":"Prompt","model":"fixture","systemPrompt":"","userPrompt":"Find context","mcps":["workiq"]}]}""");
+			factory.Identity.NoAccount = true;
+			using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+			var launcher = factory.Services.GetRequiredService<IChildOrchestrationLauncher>();
+			var first = await launcher.LaunchAsync(new() { OrchestrationId = wf.Id, Mode = ChildLaunchMode.Async }, cts.Token);
+			var second = await launcher.LaunchAsync(new() { OrchestrationId = wf.Id, Mode = ChildLaunchMode.Async }, cts.Token);
+			try
+			{
+				(await http.GetAsync($"/api/auth-inbox/runs/{first.ExecutionId}/pending")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+				using var pw = await Playwright.CreateAsync();
+				await using var browser = await pw.Chromium.LaunchAsync(new() { Headless = true });
+				var plain = await browser.NewPageAsync();
+				await plain.GotoAsync(http.BaseAddress.ToString());
+				var plainCard = plain.Locator(".orch-card").Filter(new() { HasText = first.ExecutionId });
+				await plainCard.GetByText("Checking MCP access").WaitForAsync();
+				await plainCard.GetByRole(AriaRole.Button, new() { Name = "Open authentication inbox" }).ClickAsync();
+				await plain.GetByRole(AriaRole.Heading, new() { Name = "Open a connected window" }).WaitForAsync();
+				await plain.CloseAsync();
+
+				var page = await browser.NewPageAsync();
+				await page.GotoAsync(new Uri(launch).AbsoluteUri, new() { WaitUntil = WaitUntilState.Commit });
+				await page.WaitForURLAsync(http.BaseAddress.ToString());
+				var card = page.Locator(".orch-card").Filter(new() { HasText = first.ExecutionId });
+				await card.GetByText("Sign-in needed", new() { Exact = true }).WaitForAsync();
+				await card.GetByRole(AriaRole.Button, new() { Name = "Open access-fixture" }).ClickAsync();
+				var execution = page.GetByRole(AriaRole.Dialog, new() { Name = "Execution details" });
+				await execution.GetByRole(AriaRole.Button, new() { Name = "search: Waiting for access" }).ClickAsync();
+				await execution.GetByRole(AriaRole.Button, new() { Name = "Review access (1)" }).ClickAsync();
+				var dialog = page.GetByRole(AriaRole.Dialog, new() { Name = "Authentication inbox" });
+				await dialog.GetByRole(AriaRole.Button, new() { Name = "Sign in to workiq" }).ClickAsync();
+				await dialog.GetByRole(AriaRole.Button, new() { Name = "Allow once" }).WaitForAsync();
+				await Assertions.Expect(dialog).Not.ToContainTextAsync(second.ExecutionId);
+				await dialog.GetByRole(AriaRole.Button, new() { Name = "Allow once" }).ClickAsync();
+				(await first.Completion.WaitAsync(cts.Token)).Status.Should().Be(ExecutionStatus.Succeeded);
+				await dialog.GetByText("No pending access requests for this run.").WaitForAsync();
+				await dialog.GetByRole(AriaRole.Button, new() { Name = "Back to execution" }).ClickAsync();
+				await execution.GetByRole(AriaRole.Button, new() { Name = "search: Completed" }).WaitForAsync();
+				await Assertions.Expect(execution.Locator(".selected-step-header")).ToContainTextAsync("search");
+				await Assertions.Expect(execution.Locator(".run-access-notice")).ToHaveCountAsync(0);
+				await execution.GetByLabel("Close", new() { Exact = true }).ClickAsync();
+				var otherCard = page.Locator(".orch-card").Filter(new() { HasText = second.ExecutionId });
+				await otherCard.GetByText("Approval needed", new() { Exact = true }).WaitForAsync();
+				await otherCard.GetByRole(AriaRole.Button, new() { Name = "Review access (1)" }).ClickAsync();
+				await dialog.GetByRole(AriaRole.Button, new() { Name = "Deny" }).ClickAsync();
+				(await second.Completion.WaitAsync(cts.Token)).Status.Should().Be(ExecutionStatus.Failed);
+				factory.Agent.Starts.Should().Be(1);
+			}
+			finally { await cts.CancelAsync(); }
+		}
+		finally { await OnboardingUiTests.DeleteDirectoryAsync(dir); }
+	}
+
 	[Fact]
 	public async Task FourRuns_WaitForOperator_ThenUseOnlyApprovedTools_AndAuditEachRun()
 	{
@@ -106,8 +180,8 @@ public class AuthenticationInboxUiTests
 	}
 	private sealed class FixtureIdentity : IInboxIdentity
 	{
-		public bool Expired; public bool Blocked; public int Interactions;
-		public InboxAccount? SelectedAccount(RemoteMcp server) => new("fixture", "Test identity");
+		public bool Expired; public bool Blocked; public bool NoAccount; public int Interactions;
+		public InboxAccount? SelectedAccount(RemoteMcp server) => NoAccount ? null : new("fixture", "Test identity");
 		public Task<InboxAccount> CheckSilentAsync(RemoteMcp server, CancellationToken token)
 		{
 			if (Blocked) throw new Azure.Identity.AuthenticationFailedException("Fixture denial", new Microsoft.Identity.Client.MsalServiceException("access_denied", "fixture")
@@ -115,16 +189,24 @@ public class AuthenticationInboxUiTests
 			if (Expired) throw new Azure.Identity.AuthenticationRequiredException("Fixture needs interaction", new Azure.Core.TokenRequestContext(["resource/read"]));
 			return Task.FromResult(SelectedAccount(server)!);
 		}
-		public Task ConnectAsync(RemoteMcp server, CancellationToken token) { Interlocked.Increment(ref Interactions); Expired = false; return Task.CompletedTask; }
+		public Task ConnectAsync(RemoteMcp server, CancellationToken token) { Interlocked.Increment(ref Interactions); Expired = NoAccount = false; return Task.CompletedTask; }
 	}
-	private sealed class Factory(string directory) : WebApplicationFactory<Program>
+	private sealed class Factory(string directory, bool managedRuns = false) : WebApplicationFactory<Program>
 	{
 		public readonly FixtureIdentity Identity = new();
+		public readonly FixtureAgent Agent = new();
 		protected override void ConfigureWebHost(IWebHostBuilder builder)
 		{
 			builder.UseEnvironment("Testing");
 			builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?> { ["data-path"] = directory, ["Urls"] = "http://127.0.0.1:0" }));
-			builder.ConfigureServices(services => services.Replace(ServiceDescriptor.Singleton<IInboxIdentity>(Identity)));
+			builder.ConfigureServices(services =>
+			{
+				services.Replace(ServiceDescriptor.Singleton<IInboxIdentity>(Identity));
+				if (!managedRuns) return;
+				services.Replace(ServiceDescriptor.Singleton(new OrchestrationHostOptions { DataPath = directory, StartExternalServices = false }));
+				services.Replace(ServiceDescriptor.Singleton<McpManager>(sp => new FixtureManager(sp.GetRequiredService<AuthenticationInbox>())));
+				services.AddSingleton<IAgentProviderRegistry>(new AgentProviderRegistry(new Dictionary<string, AgentBuilder> { ["copilot"] = Agent }, "copilot"));
+			});
 		}
 		protected override IHost CreateHost(IHostBuilder builder)
 		{

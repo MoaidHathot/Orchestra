@@ -215,6 +215,7 @@ public static partial class RetryApi
 				TotalSteps = entry.Orchestration.Steps.Length,
 				CompletedSteps = checkpoint?.CompletedSteps.Count ?? 0,
 			};
+			reporter.ReportRetryStarted(executionId, runId, retryModeString, checkpoint?.CompletedSteps.Keys.ToArray() ?? []);
 			activeExecutionInfos[executionId] = executionInfo;
 
 			reporter.OnStepStarted = (stepName) => { executionInfo.CurrentStep = stepName; };
@@ -224,16 +225,8 @@ public static partial class RetryApi
 				executionInfo.CurrentStep = null;
 			};
 
-			// Send execution-started event with retry lineage so the UI can render a "Retried from" link.
-			await httpContext.Response.WriteAsync($"event: execution-started\n");
-			await httpContext.Response.WriteAsync($"data: {JsonSerializer.Serialize(new
-			{
-				executionId,
-				retriedFromRunId = runId,
-				retryMode = retryModeString,
-				stepsRestored = checkpoint?.CompletedSteps.Keys.ToArray() ?? [],
-			}, jsonOptions)}\n\n");
-			await httpContext.Response.Body.FlushAsync();
+			// Subscribe before the executor can emit or evict any events.
+			var (replay, futureEvents) = reporter.Subscribe();
 
 			dashboardBroadcaster.BroadcastExecutionStarted(
 				executionId,
@@ -310,7 +303,7 @@ public static partial class RetryApi
 					}
 
 					reporter.ReportOrchestrationDone(result);
-					executionInfo.Status = HostExecutionStatus.Completed;
+					executionInfo.Status = result.Status == ExecutionStatus.Failed ? HostExecutionStatus.Failed : HostExecutionStatus.Completed;
 				}
 				catch (OperationCanceledException)
 				{
@@ -348,7 +341,6 @@ public static partial class RetryApi
 			}, CancellationToken.None);
 
 			// Subscribe and stream SSE events to this client
-			var (replay, futureEvents) = reporter.Subscribe();
 			using var sseCts = CancellationTokenSource.CreateLinkedTokenSource(
 				httpContext.RequestAborted,
 				lifetime.ApplicationStopping);

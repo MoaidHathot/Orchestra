@@ -456,8 +456,8 @@ public static partial class ExecutionApi
 		}
 		await httpContext.Response.Body.FlushAsync(cancellationToken);
 
-		// If already completed, we're done
-		if (sseReporter.IsCompleted)
+		// If it completed DURING replay, the terminal frame is waiting in Future.
+		if (subscription.Snapshot.IsCompleted)
 		{
 			return;
 		}
@@ -677,6 +677,7 @@ public static partial class ExecutionApi
 			StartedAt = startTime,
 			CompletedAt = completedAt,
 			Status = ExecutionStatus.Cancelled,
+			OrchestrationVersion = entry.Orchestration.Version,
 			Parameters = parameters ?? new Dictionary<string, string>(),
 			TriggeredBy = "manual",
 			StepRecords = stepRecords,
@@ -797,6 +798,7 @@ public static partial class ExecutionApi
 			StartedAt = startTime,
 			CompletedAt = completedAt,
 			Status = ExecutionStatus.Failed,
+			OrchestrationVersion = entry.Orchestration.Version,
 			Parameters = parameters ?? new Dictionary<string, string>(),
 			TriggeredBy = "manual",
 			StepRecords = stepRecords,

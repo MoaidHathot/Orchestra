@@ -8,6 +8,8 @@ public class StepRunRecord
 {
 	public required string StepName { get; init; }
 	public required ExecutionStatus Status { get; init; }
+	/// <summary>Source run whose successful result this retry reused. Null for work executed in this run.</summary>
+	public string? RestoredFromRunId { get; init; }
 	public required DateTimeOffset StartedAt { get; init; }
 	public required DateTimeOffset CompletedAt { get; init; }
 	public TimeSpan Duration => CompletedAt - StartedAt;

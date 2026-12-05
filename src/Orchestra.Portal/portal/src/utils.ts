@@ -11,6 +11,16 @@ export type PortalStepStatus =
   | 'skipped'
   | 'noaction';
 
+export const stepStatusLabels: Record<string, string> = {
+  failed: 'Failed', waiting_access: 'Waiting for access', running: 'Running', completed_restored: 'Reused', completed: 'Completed',
+  completed_early: 'Completed early', pending: 'Pending', skipped: 'Skipped',
+  cancelled: 'Cancelled', noaction: 'No action',
+};
+
+export function stepStatusLabel(status: string, finished = false): string {
+  return finished && status === 'pending' ? 'Not run' : stepStatusLabels[status] ?? status;
+}
+
 export function buildRestoredStepStatusUpdates(stepsRestored: unknown): Record<string, PortalStepStatus> {
   if (!Array.isArray(stepsRestored)) return {};
 
@@ -21,6 +31,19 @@ export function buildRestoredStepStatusUpdates(stepsRestored: unknown): Record<s
     }
   }
   return updates;
+}
+
+/** A reused result is still Succeeded to the engine. Only provenance distinguishes it. */
+export function resultStepStatus(status: string, restored: boolean): PortalStepStatus {
+  switch (status) {
+    case 'Succeeded': return restored ? 'completed_restored' : 'completed';
+    case 'Failed': return 'failed';
+    case 'Cancelled': return 'cancelled';
+    case 'Skipped': return 'skipped';
+    case 'Running': return 'running';
+    case 'NoAction': return 'noaction';
+    default: return 'pending';
+  }
 }
 
 export function formatTimeAgo(dateStr: string | null | undefined): string {

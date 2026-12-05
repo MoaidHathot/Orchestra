@@ -25,6 +25,7 @@ internal sealed partial class CopilotSessionHandler
 	private readonly TaskCompletionSource _done;
 	private readonly ILogger<CopilotSessionHandler> _logger;
 	private readonly Dictionary<string, string> _toolCallNames = [];
+	private readonly HashSet<string> _unhandledEventNames = new(StringComparer.Ordinal);
 	private readonly System.Text.StringBuilder _accumulatedContent = new();
 
 	// Events identify the agent instance; lifecycle completions identify the spawning tool call.
@@ -380,8 +381,6 @@ internal sealed partial class CopilotSessionHandler
 			case ExitPlanModeRequestedEvent:
 			case HookProgressEvent:              // SDK 1.0.0 hook progress message stream
 			case McpAppToolCallCompleteEvent:    // SDK 1.0.0 structured MCP tool-call summary (duplicate of ToolExecutionCompleteEvent)
-			case McpOauthCompletedEvent:
-			case McpOauthRequiredEvent:
 			case SamplingCompletedEvent:
 			case SamplingRequestedEvent:
 			case SessionAutopilotObjectiveChangedEvent:    // Autopilot mode — Orchestra does not use autopilot
@@ -397,6 +396,7 @@ internal sealed partial class CopilotSessionHandler
 			case SessionHandoffEvent:
 			case SessionModeChangedEvent:
 			case SessionPlanChangedEvent:
+			case SessionTodosChangedEvent: // CopilotAgent's plan monitor consumes both invalidations.
 			case SessionRemoteSteerableChangedEvent:
 			case SessionScheduleCancelledEvent:            // SDK scheduling — Orchestra uses its own scheduler
 			case SessionScheduleCreatedEvent:              // SDK scheduling — Orchestra uses its own scheduler
@@ -442,7 +442,7 @@ internal sealed partial class CopilotSessionHandler
 				break;
 
 			default:
-				HandleUnknownEvent(evt);
+				HandleRuntimeTelemetry(evt);
 				break;
 		}
 	}
@@ -1532,9 +1532,17 @@ internal sealed partial class CopilotSessionHandler
 
 	private void HandleUnknownEvent(SessionEvent evt)
 	{
-		// Log unhandled event types so we don't silently drop signals
-		// that might indicate session termination or errors.
-		var message = $"Unhandled SDK event: {evt.GetType().Name}";
+		// FromJson preserves an unrecognised wire discriminator in extension data;
+		// the base SessionEvent.Type itself returns "unknown". Never log the payload.
+		var name = evt.Type;
+		if (evt.GetType() == typeof(SessionEvent) && evt.AdditionalProperties?.TryGetValue("type", out var wireType) == true
+			&& wireType.ValueKind == JsonValueKind.String)
+			name = wireType.GetString();
+		if (name is "session.tool_baseline" or "session.usage_record")
+			return; // CLI journal records; tools and billable usage already have typed events.
+		if (string.IsNullOrWhiteSpace(name) || name == "unknown") name = evt.GetType().Name;
+		if (!_unhandledEventNames.Add(name)) return;
+		var message = $"Unhandled SDK event: {name}";
 		EmitEvent(new AgentEvent
 		{
 			Type = AgentEventType.Warning,

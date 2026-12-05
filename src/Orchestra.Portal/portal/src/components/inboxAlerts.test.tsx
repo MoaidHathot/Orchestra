@@ -28,6 +28,27 @@ afterEach(() => {
 	else Reflect.deleteProperty(navigator, 'serviceWorker');
 });
 describe('inbox alert delivery', () => {
+	it('shows run waits without working notification settings, and clears them when the operator session expires', async () => {
+		vi.useFakeTimers();
+		const wait = { runId: 'running', step: 'search', server: 'workiq', state: 'AwaitingApproval' };
+		const expired = vi.fn();
+		let authorized = true;
+		vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+			if (url.includes('/notifications')) throw new Error('desktop settings offline');
+			return authorized ? { ok: true, json: async () => ({ instance: 'host', pendingCount: 1, waits: [wait], notices: [] }) }
+				: { ok: false, status: 401 };
+		}));
+		const hook = renderHook(() => useInboxAlerts('session', false, 0, expired));
+		await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+		expect(hook.result.current.waits).toEqual([wait]);
+		expect(hook.result.current.ready).toBe(false);
+		authorized = false;
+		await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+		expect(hook.result.current.waits).toEqual([]);
+		expect(hook.result.current.pendingCount).toBe(0);
+		expect(expired).toHaveBeenCalledOnce();
+	});
+
 	it('recovers the pending indicator after an offline launch without opening the inbox', async () => {
 		vi.useFakeTimers();
 		let online = false;

@@ -42,6 +42,7 @@ authentication for a waiting request. An Orchestra approval is not Entra consent
 
 ## Reading the inbox
 
+- In a connected window, a running dashboard card shows **Sign-in needed** or **Approval needed**. Its execution view lists the affected steps and services and marks them **Waiting for access** in the graph and timeline. Choose **Review access** in either place to see and answer just that run’s pending requests. **Back to execution** returns to the same step; the run keeps streaming while you review. A plain browser tab shows **Checking MCP access** during setup and directs you to a connected window for review. Time spent waiting counts toward a configured step timeout.
 - **Pending** shows requests that currently need a decision or sign-in. Each card identifies the workflow, step, run, account, purpose, tools and delegated scopes. A badge beside the dashboard’s inbox button shows the number still waiting.
 - **Saved rules** shows which workflow step may use which service, which account it uses, and when its rule expires. Expand **Request details** for exact tools and identifiers. **Revoke** removes the saved rule.
 - **Activity** groups the events on each page by request and labels outcomes in plain language. Expand a row for its timeline, diagnostic code and correlation ID. Routine token activity has its own disclosure. Use **Older events** for earlier entries.

@@ -50,6 +50,11 @@ public class CheckpointData
 /// </summary>
 public class CheckpointStepResult
 {
+	/// <summary>Set on a retry checkpoint, distinct from resuming the same interrupted run.</summary>
+	public string? RestoredFromRunId { get; init; }
+	public DateTimeOffset? SourceStartedAt { get; init; }
+	public DateTimeOffset? SourceCompletedAt { get; init; }
+
 	/// <summary>
 	/// The execution status of the step.
 	/// </summary>
@@ -179,6 +184,7 @@ public class CheckpointStepResult
 	/// </summary>
 	public ExecutionResult ToExecutionResult() => new()
 	{
+		RestoredFromRunId = RestoredFromRunId,
 		Status = Status,
 		Content = Content,
 		RawContent = RawContent,
@@ -208,6 +214,7 @@ public class CheckpointStepResult
 	/// </summary>
 	public static CheckpointStepResult FromExecutionResult(ExecutionResult result) => new()
 	{
+		RestoredFromRunId = result.RestoredFromRunId,
 		Status = result.Status,
 		Content = result.Content,
 		RawContent = result.RawContent,

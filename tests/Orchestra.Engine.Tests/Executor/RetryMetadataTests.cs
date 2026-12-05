@@ -85,7 +85,7 @@ public class RetryMetadataTests
 			CheckpointedAt = DateTimeOffset.UtcNow,
 			CompletedSteps = new Dictionary<string, CheckpointStepResult>
 			{
-				["step-a"] = new CheckpointStepResult { Status = ExecutionStatus.Succeeded, Content = "previous-output" },
+				["step-a"] = new CheckpointStepResult { Status = ExecutionStatus.Succeeded, Content = "previous-output", Usage = new() { InputTokens = 9000 } },
 			},
 		};
 
@@ -114,6 +114,9 @@ public class RetryMetadataTests
 		saved.StepRecords.Should().ContainKey("step-a");
 		saved.StepRecords["step-a"].Status.Should().Be(ExecutionStatus.Succeeded);
 		saved.StepRecords["step-a"].Content.Should().Be("previous-output", "restored from checkpoint");
+		saved.StepRecords["step-a"].RestoredFromRunId.Should().Be("sourceabcdef");
+		saved.StepRecords["step-b"].RestoredFromRunId.Should().BeNull();
+		(saved.TotalUsage?.InputTokens ?? 0).Should().Be(saved.StepRecords["step-b"].Usage?.InputTokens ?? 0, "reusing output does not incur the source's tokens again");
 		saved.StepRecords.Should().ContainKey("step-b");
 		saved.StepRecords["step-b"].Content.Should().Be("ok-from-resume", "freshly executed");
 	}

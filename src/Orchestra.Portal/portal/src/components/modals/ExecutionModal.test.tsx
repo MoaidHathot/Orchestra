@@ -118,6 +118,60 @@ describe('ExecutionModal step timing', () => {
   });
 });
 
+describe('managed access waits', () => {
+  it('identifies simultaneous sign-in and approval for this run, leaves finished steps alone and removes the action on completion', () => {
+    const props = makeProps({ status: 'running', stepStatuses: { analyze: 'running', lookup: 'running', done: 'completed' },
+      orchestration: { id: 'orch-1', name: 'Search', steps: [{ name: 'analyze' }, { name: 'lookup' }, { name: 'done' }] } });
+    const waits = [
+      { runId: 'exec-1', step: 'analyze', server: 'a', state: 'AwaitingApproval' },
+      { runId: 'exec-1', step: 'lookup', server: 'b', state: 'AwaitingSignIn' },
+      { runId: 'exec-1', step: 'done', server: 'finished-step', state: 'AwaitingApproval' },
+      { runId: 'other', step: 'analyze', server: 'other-run', state: 'AwaitingSignIn' },
+    ];
+    const review = vi.fn();
+    const { rerender } = render(<ExecutionModal {...props} accessWaits={waits} onReviewAccess={review} />);
+    expect(screen.getByText('Sign-in and approval needed')).toBeVisible();
+    expect(screen.getByText('analyze · a: Approval needed')).toBeVisible();
+    expect(screen.getByText('lookup · b: Sign-in needed')).toBeVisible();
+    expect(screen.queryByText(/finished-step|other-run/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Review access (2)' }));
+    expect(review).toHaveBeenCalledWith('exec-1');
+    fireEvent.click(screen.getByRole('button', { name: 'Timeline' }));
+    expect(screen.getByRole('button', { name: 'lookup: Waiting for access' })).toBeVisible();
+    rerender(<ExecutionModal {...props} status="failed" accessWaits={waits} onReviewAccess={review} />);
+    expect(screen.queryByRole('button', { name: /Review access/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('retry execution details', () => {
+  it('distinguishes reused, active and pending steps; never attributes source or sibling time/output to this attempt', async () => {
+    render(<ExecutionModal {...makeProps({
+      orchestration: { name: 'Retry example', id: 'retry', steps: [{ name: 'cached' }, { name: 'active' }, { name: 'next' }] },
+      status: 'running', retriedFromRunId: 'original', retryMode: 'failed',
+      stepStatuses: { cached: 'completed_restored', active: 'running', next: 'pending', 'active:iteration-1': 'completed' },
+      stepTimings: { cached: { startedAt: '2021-01-01T00:00:00Z', durationSeconds: 100 }, active: { startedAt: new Date().toISOString() } },
+      stepResults: { cached: 'previous output' }, streamingContent: 'unrelated stream', finalResult: 'unrelated final',
+    })} />);
+    expect(await screen.findByText('Reused Output: cached')).toBeInTheDocument();
+    expect(screen.getByText('previous output')).toBeInTheDocument();
+    expect(screen.getByText('1 reused')).toBeInTheDocument();
+    expect(screen.queryByText('1 completed')).not.toBeInTheDocument(); // iteration is not another DAG step
+    fireEvent.click(screen.getByRole('button', { name: 'Timeline' }));
+    expect(screen.getByRole('button', { name: 'cached: Reused' }).querySelector('.timeline-bar')).toBeNull();
+    expect(screen.getByRole('button', { name: 'active: Running' }).querySelector('.timeline-bar')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'next: Pending' }));
+    expect(screen.getByText('This step has not run.')).toBeInTheDocument();
+    expect(screen.queryByText(/unrelated/)).not.toBeInTheDocument();
+  });
+
+  it('groups repeated historical warnings without dropping the actual warning or its count', async () => {
+    render(<ExecutionModal {...makeProps({ stepTraces: { analyze: { warnings: ['Repeated SDK event', 'Reconnect mail', 'Repeated SDK event'] } } })} />);
+    fireEvent.click(await screen.findByText('Warnings (3 · 2 distinct)'));
+    expect(screen.getByText('×2')).toBeVisible();
+    expect(screen.getByText('Reconnect mail')).toBeVisible();
+  });
+});
+
 describe('ExecutionModal model metadata', () => {
   it('renders configured, selected, and actual model metadata', async () => {
     render(<ExecutionModal {...makeProps()} />);

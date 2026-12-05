@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CopyButton from './CopyButton';
+import RunAccessNotice from './RunAccessNotice';
+import type { InboxRunWait } from './inboxPresentation';
 import { Icons, getTriggerIcon } from '../icons';
 import { formatTimeAgo, formatTimeUntil, getMatchingProfiles } from '../utils';
 import type { Orchestration, Profile, RunContext } from '../types';
 
 /** Combined execution shape used by both running and pending cards. */
 export interface CardExecution {
+  mcpAccessChecks?: string[];
   executionId?: string;
   orchestrationId: string;
   orchestrationName: string;
@@ -40,6 +43,8 @@ interface Props {
    *  that this run is paused on a HITL prompt. The Waiting Inputs modal is the
    *  canonical place to respond. */
   awaitingInput?: boolean;
+  accessWaits?: InboxRunWait[];
+  onReviewAccess?: (runId: string) => void;
 }
 
 export default function ActiveOrchestrationCard({
@@ -52,6 +57,8 @@ export default function ActiveOrchestrationCard({
   orchestrations,
   profiles,
   awaitingInput,
+  accessWaits,
+  onReviewAccess,
 }: Props): React.JSX.Element {
   const isRunning = type === 'running';
   const isManual = type === 'manual';
@@ -294,6 +301,9 @@ export default function ActiveOrchestrationCard({
       </div>
 
       <div className="card-body">
+        {isRunning && !isCancelling && execution.executionId && onReviewAccess &&
+          <RunAccessNotice compact checking={execution.mcpAccessChecks} waits={accessWaits}
+            onReview={() => onReviewAccess(execution.executionId!)} />}
         {!isRunning && orch?.description && <p className="card-description" title={orch.description}>{orch.description}</p>}
         {isRunning && (total > 0 || execution.currentStep) && (
           <div className="run-progress">

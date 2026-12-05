@@ -47,6 +47,36 @@ public class AuthenticationInboxTests : IDisposable
 	}
 
 	[Fact]
+	public async Task RunWaits_FollowEachRunAcrossSharedSignIn_IndependentApprovalAndCancellation()
+	{
+		using var inbox = Open();
+		InboxRunWait[] Waits() => inbox.Attention(null, 0).Waits;
+		using var cancel = new CancellationTokenSource();
+		_identity.NeedsLogin = true;
+		var first = inbox.AuthorizeAsync(Request, Server(), Discover, default);
+		var second = inbox.AuthorizeAsync(Request with { RunId = "other" }, Server(), Discover, cancel.Token);
+		var row = inbox.PendingForRun(Request.RunId).Single();
+		inbox.PendingForRun("not-this-run").Should().BeEmpty();
+		inbox.LatestNotice.Sequence.Should().Be(1); // The attention snapshot must NOT coalesce away a waiting run.
+		Waits().Select(w => w.RunId).Should().BeEquivalentTo([Request.RunId, "other"]);
+		var signIn = inbox.DecideAsync(row.Id, row.Group!, "sign-in", default);
+		Waits().Should().OnlyContain(w => w.State == "SigningIn");
+		_identity.Finish.TrySetResult();
+		await signIn;
+		using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+		while (Waits().Count(w => w.State == "AwaitingApproval") != 2) await Task.Delay(10, timeout.Token);
+		row = inbox.PendingForRun(Request.RunId).Single();
+		Waits().Should().Contain(new InboxRunWait(Request.RunId, Request.Step, "workiq", "AwaitingApproval"));
+		(await inbox.DecideAsync(row.Id, row.Group!, "allow-once", default)).Should().BeTrue();
+		await first;
+		inbox.PendingForRun(Request.RunId).Should().BeEmpty();
+		Waits().Should().ContainSingle().Which.RunId.Should().Be("other");
+		await cancel.CancelAsync();
+		await second.Invoking(t => t).Should().ThrowAsync<OperationCanceledException>();
+		Waits().Should().BeEmpty();
+	}
+
+	[Fact]
 	public async Task AccountToolsAndWorkflowChangesRequireReview_DenyCancelAndRevokeAreFinal()
 	{
 		using var inbox = Open();

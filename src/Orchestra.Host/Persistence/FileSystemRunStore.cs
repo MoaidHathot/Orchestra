@@ -153,6 +153,7 @@ public partial class FileSystemRunStore : IRunStore, IDisposable
 				var result = new StepResultRecord
 				{
 					Status = stepRecord.Status,
+					RestoredFromRunId = stepRecord.RestoredFromRunId,
 					StartedAt = stepRecord.StartedAt,
 					CompletedAt = stepRecord.CompletedAt,
 					Duration = stepRecord.Duration,
@@ -1024,6 +1025,7 @@ public class StepOutputsRecord
 public class StepResultRecord
 {
 	public required ExecutionStatus Status { get; init; }
+	public string? RestoredFromRunId { get; init; }
 	public required DateTimeOffset StartedAt { get; init; }
 	public required DateTimeOffset CompletedAt { get; init; }
 	public TimeSpan Duration { get; init; }

@@ -283,7 +283,9 @@ public partial class PromptExecutor : Executor<PromptOrchestrationStep>
 				var requester = new McpStepRequester(info.Name, info.Version, info.RunId, step.Name,
 					context.PlanRun?.TriggeredBy ?? "manual", step.McpPurpose ?? $"Use the MCP connections declared by step '{step.Name}'.",
 					info.SourcePath, context.DefinitionHash);
-				admission = await gate.AdmitAsync(requester, requested, cancellationToken);
+				if (enrolled) _reporter.ReportMcpAccessCheck(step.Name, true);
+				try { admission = await gate.AdmitAsync(requester, requested, cancellationToken); }
+				finally { if (enrolled) _reporter.ReportMcpAccessCheck(step.Name, false); }
 			}
 			if (enrolled && admission?.AvailableTools is null)
 			{

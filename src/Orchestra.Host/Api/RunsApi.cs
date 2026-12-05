@@ -258,6 +258,7 @@ public static partial class RunsApi
 				{
 					name = kv.Key,
 					status = kv.Value.Status.ToString(),
+					restoredFromRunId = RestoredFrom(record, kv.Value),
 					startedAt = kv.Value.StartedAt.ToString("o"),
 					completedAt = kv.Value.CompletedAt.ToString("o"),
 					durationSeconds = Math.Round(kv.Value.Duration.TotalSeconds, 2),
@@ -330,6 +331,7 @@ public static partial class RunsApi
 						outputHandlerResult = t.OutputHandlerResult,
 						mcpServers = t.McpServers.Count > 0 ? t.McpServers : null,
 						warnings = t.Warnings.Count > 0 ? t.Warnings : null,
+						auditLog = t.AuditLog.Count > 0 ? t.AuditLog.Select(a => SseReporter.ProjectAuditEntry(kv.Key, a)) : null,
 						conversationHistory = t.ConversationHistory.Count > 0 ? t.ConversationHistory.Select(m => new
 						{
 							role = m.Role,
@@ -654,6 +656,7 @@ public static partial class RunsApi
 					// is created when the run completes). Lets operators locate a run on disk while
 					// it is still in flight.
 					runDirectory = (info.Reporter as SseReporter)?.RunDirectory,
+					mcpAccessChecks = (info.Reporter as SseReporter)?.McpAccessChecks,
 					// Surface lineage so Portal and external clients can follow active
 					// parent → child chains without needing a separate per-active lookup.
 					// Null for top-level executions (NestingMetadata is null in that case).
@@ -885,6 +888,17 @@ public static partial class RunsApi
 	[LoggerMessage(Level = LogLevel.Warning,
 		Message = "Run cancel body parse failed: executionId={ExecutionId}, error={Error}")]
 	private static partial void LogCancelBodyParseFailed(ILogger logger, string executionId, string error);
+
+	private static string? RestoredFrom(OrchestrationRunRecord run, StepRunRecord step)
+	{
+		if (step.RestoredFromRunId is not null) return step.RestoredFromRunId;
+		// Old RetryService checkpoints used ONE instant for both StartedAt and CheckpointedAt;
+		// the executor copied both verbatim into each restored record. Compare at tick precision,
+		// and only on a partial retry. A short duration (often rounded to 0 in JSON) is not evidence.
+		return run.RetriedFromRunId is not null && (run.RetryMode == "failed" || run.RetryMode?.StartsWith("from-step:", StringComparison.Ordinal) == true)
+			&& step.Status == ExecutionStatus.Succeeded && step.StartedAt == run.StartedAt && step.CompletedAt == run.StartedAt
+			? run.RetriedFromRunId : null;
+	}
 
 	/// <summary>
 	/// Projects a <see cref="CancellationDetails"/> into a stable JSON shape for API responses.

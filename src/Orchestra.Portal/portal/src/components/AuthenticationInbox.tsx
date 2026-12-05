@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { Icons } from '../icons';
@@ -9,6 +9,7 @@ import {
 	PendingRequests,
 	SavedRules,
 	type Audit,
+	type InboxRequest,
 	type Pane,
 	type Snapshot,
 } from './inboxPresentation';
@@ -30,61 +31,59 @@ const panes: { id: Pane; title: string }[] = [
 	{ id: 'activity', title: 'Activity' },
 ];
 
-export default function AuthenticationInbox() {
-	const [open, setOpen] = useState(false),
-		[pane, setPane] = useState<Pane>('pending'),
-		[session, setSession] = useState(localSession);
-	const [snapshot, setSnapshot] = useState<Snapshot>(),
+/** One inbox and one attention poll for the dashboard and every execution. */
+export function useAuthenticationInbox() {
+	const [view, setView] = useState<{ runId?: string } | null>(null);
+	const [session, setSession] = useState(localSession);
+	const [revision, setRevision] = useState(0);
+	const open = useCallback((runId?: string) => setView({ runId }), []);
+	const expire = useCallback(() => {
+		try { sessionStorage.removeItem(sessionKey); } catch { /* optional storage */ }
+		setSession(null);
+	}, []);
+	const alerts = useInboxAlerts(session, view !== null, revision, expire);
+	useEffect(() => {
+		const review = () => open();
+		window.addEventListener('orchestra:review-inbox', review);
+		return () => window.removeEventListener('orchestra:review-inbox', review);
+	}, [open]);
+	return { view, open, close: () => setView(null), session, expire, alerts, revision, refresh: () => setRevision(n => n + 1) };
+}
+
+export default function AuthenticationInbox({ inbox, fromExecution }: { inbox: ReturnType<typeof useAuthenticationInbox>; fromExecution?: boolean }) {
+	const { view, session, alerts } = inbox;
+	const open = view !== null;
+	const runId = view?.runId;
+	const [pane, setPane] = useState<Pane>('pending');
+	const [loaded, setLoaded] = useState<{ runId?: string; data: Snapshot }>(),
 		[older, setOlder] = useState<Audit[] | null>(null);
+	const snapshot = loaded?.runId === runId ? loaded?.data : undefined;
 	const [error, setError] = useState(''),
 		[readError, setReadError] = useState(''),
-		[busy, setBusy] = useState(false),
-		[reload, setReload] = useState(0);
+		[busy, setBusy] = useState(false);
 	const generation = useRef(0);
 	const tabButtons = useRef<Partial<Record<Pane, HTMLButtonElement | null>>>({});
 	const trap = useFocusTrap<HTMLDivElement>(open, close);
-	const alerts = useInboxAlerts(session, open);
 	function close() {
-		generation.current++;
-		setOpen(false);
-		setSnapshot(undefined);
-		setOlder(null);
-		setBusy(false);
-		setError('');
-		setReadError('');
-	}
-	function show(next: Pane = 'pending') {
-		setOpen(true);
-		setPane(next);
-		setOlder(null);
-		setError('');
+		alerts.clearNotice();
+		inbox.close();
 	}
 	useEffect(() => {
-		const review = () => show();
-		window.addEventListener('orchestra:review-inbox', review);
-		return () => window.removeEventListener('orchestra:review-inbox', review);
-	}, []);
-	function expire() {
-		generation.current++;
-		try {
-			sessionStorage.removeItem(sessionKey);
-		} catch {
-			/* optional storage */
-		}
-		setSession(null);
-		setSnapshot(undefined);
+		setLoaded(undefined);
+		setPane('pending');
 		setOlder(null);
 		setBusy(false);
 		setError('');
 		setReadError('');
-	}
+		return () => { generation.current++; };
+	}, [view, session]);
 	useEffect(() => {
 		if (!open || !session) return;
 		const c = new AbortController();
 		let timer: ReturnType<typeof setTimeout>;
 		async function read() {
 			try {
-				const res = await fetch(base, {
+				const res = await fetch(runId ? `${base}/runs/${encodeURIComponent(runId)}/pending` : base, {
 					signal: c.signal,
 					cache: 'no-store',
 					redirect: 'error',
@@ -92,13 +91,15 @@ export default function AuthenticationInbox() {
 				});
 				if (c.signal.aborted) return;
 				if (res.status === 401) {
-					expire();
+					inbox.expire();
 					return;
 				}
 				if (!res.ok) throw new Error(`Inbox unavailable (${res.status}). Retrying…`);
-				const data: Snapshot = await res.json();
+				const data: Snapshot = runId
+					? { pending: await res.json() as InboxRequest[], history: [], rules: [] }
+					: await res.json();
 				if (!c.signal.aborted) {
-					setSnapshot(data);
+					setLoaded({ runId, data });
 					setReadError('');
 				}
 			} catch {
@@ -112,7 +113,7 @@ export default function AuthenticationInbox() {
 			c.abort();
 			clearTimeout(timer);
 		};
-	}, [open, session, reload]);
+	}, [view, runId, session, inbox.revision, inbox.expire]);
 	async function send(path: string, method: string, body?: unknown) {
 		if (busy || !session || readError) return;
 		const rev = generation.current;
@@ -129,7 +130,7 @@ export default function AuthenticationInbox() {
 			});
 			if (rev !== generation.current) return;
 			if (res.status === 401) {
-				expire();
+				inbox.expire();
 				return;
 			}
 			if (!res.ok)
@@ -143,9 +144,12 @@ export default function AuthenticationInbox() {
 		} finally {
 			if (rev === generation.current) {
 				setBusy(false);
-				setReload((n) => n + 1);
+				inbox.refresh();
 			}
 		}
+	}
+	function decide(r: InboxRequest, decision: string) {
+		void send(`/${encodeURIComponent(r.id)}/decision`, 'POST', { group: r.group, decision });
 	}
 	const events = older ?? snapshot?.history ?? [];
 	async function loadOlder() {
@@ -161,7 +165,7 @@ export default function AuthenticationInbox() {
 			});
 			if (rev !== generation.current) return;
 			if (res.status === 401) {
-				expire();
+				inbox.expire();
 				return;
 			}
 			if (!res.ok) throw new Error(`History unavailable (${res.status}).`);
@@ -190,7 +194,7 @@ export default function AuthenticationInbox() {
 	}
 	return (
 		<>
-			<button type="button" className="btn" onClick={() => show()}>
+			<button type="button" className="btn" onClick={() => inbox.open()}>
 				<Icons.Lock />
 				Authentication inbox
 				{alerts.pendingCount > 0 ? (
@@ -223,10 +227,7 @@ export default function AuthenticationInbox() {
 								<button
 									type="button"
 									className="modal-close"
-									onClick={() => {
-										alerts.clearNotice();
-										close();
-									}}
+									onClick={close}
 									aria-label="Close authentication inbox"
 								>
 									<Icons.X />
@@ -239,6 +240,18 @@ export default function AuthenticationInbox() {
 										Open Orchestra from its desktop shortcut to review requests. For a browser tab,
 										use <code>orchestra open --browser</code>.
 									</p>
+								</div>
+							) : runId ? (
+								<div className="inbox-content">
+									<h3>Access requests for this run</h3>
+									<p>Run <code>{runId}</code>. Review each request before granting access.</p>
+									{(readError || error) && <p className="inbox-error" role="alert">{readError || error}</p>}
+									{snapshot ? count > 0 ? <>
+										<p>Allow once applies to one request. Remembering access also covers matching requests.</p>
+										<PendingRequests requests={snapshot.pending} busy={busy || !!readError} decide={decide} />
+									</> : <p role="status">No pending access requests for this run.</p>
+										: !readError && <p role="status">Loading access requests…</p>}
+									<button type="button" className="btn" onClick={close}>{fromExecution ? 'Back to execution' : 'Back to dashboard'}</button>
 								</div>
 							) : (
 								<>
@@ -335,13 +348,7 @@ export default function AuthenticationInbox() {
 															<PendingRequests
 																requests={snapshot.pending}
 																busy={busy || !!readError}
-																decide={(r, d) =>
-																	void send(
-																		`/${encodeURIComponent(r.id)}/decision`,
-																		'POST',
-																		{ group: r.group, decision: d },
-																	)
-																}
+																	decide={decide}
 															/>
 														</>
 													) : (

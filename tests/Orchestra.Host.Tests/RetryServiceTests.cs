@@ -232,6 +232,9 @@ public class RetryServiceTests
 		cp.CompletedSteps.Should().ContainKey("a");
 		cp.CompletedSteps["a"].Status.Should().Be(ExecutionStatus.Succeeded);
 		cp.CompletedSteps["a"].Content.Should().Be("a-output");
+		cp.CompletedSteps["a"].RestoredFromRunId.Should().Be(run.RunId);
+		cp.CompletedSteps["a"].SourceStartedAt.Should().Be(run.StepRecords["a"].StartedAt);
+		cp.CompletedSteps["a"].SourceCompletedAt.Should().Be(run.StepRecords["a"].CompletedAt);
 	}
 
 	[Fact]

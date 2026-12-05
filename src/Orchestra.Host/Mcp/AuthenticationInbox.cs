@@ -10,6 +10,11 @@ namespace Orchestra.Host.Mcp;
 
 public sealed record InboxSnapshot(IReadOnlyList<InboxRequest> Pending, IReadOnlyList<InboxAudit> History, IReadOnlyList<InboxRule> Rules);
 public sealed record InboxNotice(long Sequence, string State);
+internal sealed record InboxRunWait(string RunId, string Step, string Server, string State);
+internal sealed record InboxAttention(string Instance, InboxRunWait[] Waits, InboxNotice[] Notices)
+{
+	public int PendingCount => Waits.Length;
+}
 public sealed record InboxAlert(string RequestId, string State, string Server, string Workflow, string RunId, string Step);
 internal sealed record InboxAccess(InboxRequest Request, string AccountId, string[] Tools, string ScopeKey, string? GrantId, string Connection, CancellationToken Lifetime)
 {
@@ -58,6 +63,21 @@ public sealed partial class AuthenticationInbox : IDisposable
 	internal string Instance { get; } = Guid.NewGuid().ToString("N");
 	public InboxNotice LatestNotice { get { lock (_lock) return _notice; } }
 	internal int PendingCount { get { lock (_lock) return _pending.Count; } }
+	// This projection is for the authenticated attention endpoint only. Unlike notices, waits
+	// are not coalesced: two instances of one workflow may need independent decisions.
+	internal InboxAttention Attention(string? instance, long after)
+	{
+		lock (_lock) return new(Instance,
+			WaitingRequests().Select(r => new InboxRunWait(r.Requester.RunId, r.Requester.Step, r.Server, r.State)).ToArray(),
+			NoticesSince(instance, after));
+	}
+	internal InboxRequest[] PendingForRun(string runId)
+	{
+		lock (_lock) return WaitingRequests().Where(r => r.Requester.RunId == runId).ToArray();
+	}
+	// Enumerate under _lock. A decision or cancellation can settle a waiter immediately before its finally removes it.
+	private IEnumerable<InboxRequest> WaitingRequests() => _pending.Values
+		.Where(w => !w.Completion.Task.IsCompleted && !w.Token.IsCancellationRequested).Select(w => w.Request);
 	private readonly Queue<InboxNotice> _notices = [];
 	internal InboxNotice[] NoticesSince(string? instance, long after)
 	{
@@ -65,7 +85,7 @@ public sealed partial class AuthenticationInbox : IDisposable
 	}
 	public InboxSnapshot Snapshot(long before = long.MaxValue)
 	{
-		lock (_lock) return new(_pending.Values.Select(w => w.Request).ToList(), Journal.History(before, 50), Journal.Rules());
+		lock (_lock) return new(WaitingRequests().ToList(), Journal.History(before, 50), Journal.Rules());
 	}
 	internal string? LegacyReviewer(string key) => Verify(key) ? "operator-key:" + Convert.ToHexStringLower(_verifier!)[..12] : null;
 	public bool Revoke(string id, string reviewer = "local-operator") { lock (_lock) return Enabled && Journal.Revoke(id, reviewer); }
