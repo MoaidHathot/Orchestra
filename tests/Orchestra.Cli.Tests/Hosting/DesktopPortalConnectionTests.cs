@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text.Json;
+using System.Threading.Channels;
 using FluentAssertions;
 using Orchestra.Cli.Hosting;
 using Orchestra.Portal;
@@ -25,22 +26,25 @@ public class DesktopPortalConnectionTests
 		using var end = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 		var old = new PortalInstanceInfo(reportTruePid ? Environment.ProcessId : unrelated.Id, "ready", "http://127.0.0.1:5182", true);
 		var commands = new ConcurrentQueue<byte>();
+		var listening = Channel.CreateUnbounded<bool>();
+		async Task<T> WhenListening<T>(Func<Task<T>> exchange)
+		{
+			await listening.Reader.ReadAsync(end.Token);
+			return await exchange();
+		}
 		async Task ServeAsync()
 		{
-			NamedPipeServerStream NewPipe() => new(profile.PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-			using var unixListener = OperatingSystem.IsWindows() ? null : NewPipe();
 			try
 			{
 				while (!end.IsCancellationRequested)
 				{
-					using var windowsPipe = OperatingSystem.IsWindows() ? NewPipe() : null;
-					var pipe = unixListener ?? windowsPipe!;
-					var connected = false;
+					using var pipe = new NamedPipeServerStream(profile.PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 					var cmd = new byte[1];
 					try
 					{
-						await pipe.WaitForConnectionAsync(end.Token);
-						connected = true;
+						var accept = pipe.WaitForConnectionAsync(end.Token);
+						listening.Writer.TryWrite(true);
+						await accept;
 						if (await pipe.ReadAsync(cmd, end.Token) == 0) continue; // rejected before writing
 						commands.Enqueue(cmd[0]);
 						// Exactly the old wire shape: no InstanceId or running count.
@@ -50,7 +54,6 @@ public class DesktopPortalConnectionTests
 					}
 					catch (IOException ex) when (OperatingSystem.IsWindows() && (ex.HResult & 0xffff) is 109 or 232 or 233)
 					{ continue; } // A rejected peer may close before the pending accept/read completes.
-					finally { if (unixListener is not null && connected) unixListener.Disconnect(); }
 				}
 			}
 			catch (OperationCanceledException) when (end.IsCancellationRequested) { }
@@ -58,13 +61,19 @@ public class DesktopPortalConnectionTests
 		var server = ServeAsync();
 		try
 		{
-			using var window = await DesktopPortalConnection.AttachAsync(profile, old, end.Token);
-			var offer = await window.OptionsAsync(end.Token);
+			// Every probe uses a fresh legacy pipe instance. A rejected peer closes without a
+			// request or reply; wait for the server to accept again before issuing the next probe.
+			using var window = await WhenListening(() => DesktopPortalConnection.AttachAsync(profile, old, end.Token));
+			var offer = await WhenListening(() => window.OptionsAsync(end.Token));
 			offer.CanStop.Should().Be(reportTruePid);
 			offer.CanForce.Should().Be(reportTruePid && OperatingSystem.IsWindows());
-			(await profile.ContactPeerAsync(true, old.Pid, () => false, end.Token)).Should().BeNull("an expired process identity blocks even a matching PID");
-			commands.Should().NotContain((byte)2);
-			var reply = await profile.ContactPeerAsync(true, old.Pid, () => true, end.Token);
+			(await WhenListening(() => profile.ContactPeerAsync(true, old.Pid, () => false, end.Token))).Should().BeNull("an expired process identity blocks even a matching PID");
+			var reply = await WhenListening(() =>
+			{
+				commands.Should().NotContain((byte)2);
+				return profile.ContactPeerAsync(true, old.Pid, () => true, end.Token);
+			});
+			await listening.Reader.ReadAsync(end.Token); // server has observed the last probe before asserting on the wire
 			if (reportTruePid) { reply.Should().NotBeNull(); reply!.State.Should().Be("stopping"); commands.Should().Contain((byte)2); }
 			else
 			{
