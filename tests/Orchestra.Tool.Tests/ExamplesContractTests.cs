@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Orchestra.Engine;
 using Xunit;
+using static Orchestra.Tool.Tests.RepositoryPaths;
 
 namespace Orchestra.Tool.Tests;
 
@@ -164,18 +165,5 @@ public class ExamplesContractTests
 			// Unparseable JSON is still "an orchestration candidate" so the parse test reports it.
 			return true;
 		}
-	}
-
-	private static string RepoRoot()
-	{
-		var current = new DirectoryInfo(AppContext.BaseDirectory);
-		while (current is not null)
-		{
-			if (File.Exists(Path.Combine(current.FullName, "OrchestrationEngine.slnx")))
-				return current.FullName;
-			current = current.Parent;
-		}
-
-		throw new InvalidOperationException("test must run inside the Orchestra repository");
 	}
 }

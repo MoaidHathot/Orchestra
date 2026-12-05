@@ -203,10 +203,12 @@ dotnet test OrchestrationEngine.Tests.slnx --filter "Category!=E2E"
 # Run the CLI from source
 dotnet run --project src/Orchestra.Cli -- doctor
 
-# Pack the tool (and optionally publish)
+# Pack the tool, then optionally push it to a local folder feed
 ./pack.ps1
 ./pack.ps1 -Push -LocalFeed C:\path\to\local-feed
 ```
+
+For public releases, see [Publishing Orchestra to NuGet.org](publishing.md).
 
 Set `SKIP_PORTAL_BUILD=true` to skip the Portal's `npm install` + Vite build, which otherwise
 runs whenever `Orchestra.Cli` builds. Useful for fast iteration; unset it before packing.

@@ -90,8 +90,11 @@ public sealed class OpenCommandTests : IAsyncLifetime
 	{
 		File.WriteAllText(Path.Combine(_dir, "orchestra.services.json"), """{"services":[{"type":"process","name":"missing-board","command":"orchestra-fixture-not-installed","required":true}]}""");
 		var result = await Run("open", "--print-url", "--timeout", "10");
-		result.Exit.Should().Be(1); result.Text.Should().Contain("last-start.log");
-		var profile = new PortalProfile(Config); File.ReadAllText(profile.StartupLog).Should().Contain("missing-board");
+		result.Exit.Should().Be(1);
+		var profile = new PortalProfile(Config);
+		// Spectre wraps long paths to the terminal width, including when output is redirected in CI.
+		result.Text.ReplaceLineEndings("").Should().Contain(profile.StartupLog);
+		File.ReadAllText(profile.StartupLog).Should().Contain("missing-board");
 		(await profile.ContactAsync(false, default)).Should().BeNull();
 	}
 

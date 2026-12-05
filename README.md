@@ -290,6 +290,7 @@ can discover and invoke them. See [`docs/host.md`](docs/host.md).
 | [`docs/run-storage.md`](docs/run-storage.md) | On-disk layout of run history and the search index |
 | [`docs/orchestration-step-deep-dive.md`](docs/orchestration-step-deep-dive.md) | Composing orchestrations from orchestrations (the `Orchestration` step) |
 | [`docs/codebase-overview.md`](docs/codebase-overview.md) | Repository layout, layering, dependencies, how to build and test |
+| [`docs/publishing.md`](docs/publishing.md) | Maintainer setup and release procedure for NuGet Trusted Publishing |
 | [`docs/plans/`](docs/plans/) | Design documents and forward-looking plans (HITL, hooks/watchers, composition) |
 | [`skills/orchestration-authoring/`](skills/orchestration-authoring/) | The authoring skill (full schema reference + examples) |
 | [`templates/`](templates/) | Starter orchestrations scaffolded by `orchestra init` |
