@@ -141,13 +141,20 @@ internal sealed class PortalInstance : IAsyncDisposable
 	private static NamedPipeServerStream NewPipe(string name) => new(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 	private async Task ServeAsync(NamedPipeServerStream firstPipe, string name, IHostApplicationLifetime lifetime, Func<int> runningExecutions)
 	{
+		// On Unix Disconnect drops only the accepted connection. Disposing the last instance
+		// between requests would unlink the socket and drop clients already in the accept queue.
+		using var unixListener = OperatingSystem.IsWindows() ? null : firstPipe;
 		NamedPipeServerStream? first = firstPipe;
 		while (!_end.IsCancellationRequested)
 		{
-			using var pipe = first ?? NewPipe(name); first = null;
+			using var windowsPipe = OperatingSystem.IsWindows() ? first ?? NewPipe(name) : null;
+			var pipe = unixListener ?? windowsPipe!;
+			first = null;
+			var connected = false;
 			try
 			{
 				await pipe.WaitForConnectionAsync(_end.Token);
+				connected = true;
 				using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_end.Token); timeout.CancelAfter(TimeSpan.FromSeconds(2));
 				var cmd = new byte[1]; await pipe.ReadExactlyAsync(cmd, timeout.Token);
 				if (cmd[0] is not (1 or 2 or 3 or 4)) continue;
@@ -172,6 +179,7 @@ internal sealed class PortalInstance : IAsyncDisposable
 			catch (OperationCanceledException) { /* shutdown or abandoned client */ }
 			catch (IOException) { /* a launcher can disappear without affecting workflows */ }
 			catch (UnauthorizedAccessException) { /* private handoff unavailable; never bypass access checks */ }
+			finally { if (unixListener is not null && connected) unixListener.Disconnect(); }
 		}
 	}
 	public async ValueTask DisposeAsync()

@@ -27,24 +27,30 @@ public class DesktopPortalConnectionTests
 		var commands = new ConcurrentQueue<byte>();
 		async Task ServeAsync()
 		{
+			NamedPipeServerStream NewPipe() => new(profile.PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+			using var unixListener = OperatingSystem.IsWindows() ? null : NewPipe();
 			try
 			{
 				while (!end.IsCancellationRequested)
 				{
-					using var pipe = new NamedPipeServerStream(profile.PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+					using var windowsPipe = OperatingSystem.IsWindows() ? NewPipe() : null;
+					var pipe = unixListener ?? windowsPipe!;
+					var connected = false;
 					var cmd = new byte[1];
 					try
 					{
 						await pipe.WaitForConnectionAsync(end.Token);
+						connected = true;
 						if (await pipe.ReadAsync(cmd, end.Token) == 0) continue; // rejected before writing
+						commands.Enqueue(cmd[0]);
+						// Exactly the old wire shape: no InstanceId or running count.
+						var json = JsonSerializer.SerializeToUtf8Bytes(new { old.Pid, State = cmd[0] == 2 ? "stopping" : "ready", old.Url, old.Background });
+						var len = new byte[4]; BinaryPrimitives.WriteInt32LittleEndian(len, json.Length);
+						await pipe.WriteAsync(len, end.Token); await pipe.WriteAsync(json, end.Token);
 					}
 					catch (IOException ex) when (OperatingSystem.IsWindows() && (ex.HResult & 0xffff) is 109 or 232 or 233)
 					{ continue; } // A rejected peer may close before the pending accept/read completes.
-					commands.Enqueue(cmd[0]);
-					// Exactly the old wire shape: no InstanceId or running count.
-					var json = JsonSerializer.SerializeToUtf8Bytes(new { old.Pid, State = cmd[0] == 2 ? "stopping" : "ready", old.Url, old.Background });
-					var len = new byte[4]; BinaryPrimitives.WriteInt32LittleEndian(len, json.Length);
-					await pipe.WriteAsync(len, end.Token); await pipe.WriteAsync(json, end.Token);
+					finally { if (unixListener is not null && connected) unixListener.Disconnect(); }
 				}
 			}
 			catch (OperationCanceledException) when (end.IsCancellationRequested) { }
@@ -59,7 +65,7 @@ public class DesktopPortalConnectionTests
 			(await profile.ContactPeerAsync(true, old.Pid, () => false, end.Token)).Should().BeNull("an expired process identity blocks even a matching PID");
 			commands.Should().NotContain((byte)2);
 			var reply = await profile.ContactPeerAsync(true, old.Pid, () => true, end.Token);
-			if (reportTruePid) { reply!.State.Should().Be("stopping"); commands.Should().Contain((byte)2); }
+			if (reportTruePid) { reply.Should().NotBeNull(); reply!.State.Should().Be("stopping"); commands.Should().Contain((byte)2); }
 			else
 			{
 				reply.Should().BeNull(); commands.Should().NotContain((byte)2);

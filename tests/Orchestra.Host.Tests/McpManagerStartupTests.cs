@@ -136,6 +136,15 @@ public class McpManagerStartupTests
 	}
 
 	[Fact]
+	public void StdioClosureDuringStartupIncludesTheDrainedDiagnosticEvenWithoutAnExitException()
+	{
+		var closed = new ClientTransportClosedException(new StdioClientCompletionDetails { StandardErrorTail = [FailingStdioBackend.Error] });
+		var failure = new McpInitializationException("icm-full", "fixture", closed);
+		failure.Message.Should().Contain(FailingStdioBackend.Error);
+		failure.InnerException.Should().BeSameAs(closed);
+	}
+
+	[Fact]
 	public async Task InitializeAsync_StdioRestoreFailure_AbortsAndDisposesEarlierConnections()
 	{
 		using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));

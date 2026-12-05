@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -63,6 +65,31 @@ public sealed class OpenCommandTests : IAsyncLifetime
 		using var service = Process.GetProcessById(int.Parse(children[0]));
 		(await Run("open", "--stop")).Exit.Should().Be(0); await service.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
 		(await profile.ContactAsync(false, default)).Should().BeNull();
+	}
+
+	[Fact]
+	public async Task UnixPortalAcceptsAQueuedStatusRequestAfterAnAbandonedConnection()
+	{
+		// Unix queues connections on one shared listener; Windows named-pipe instances do not.
+		if (OperatingSystem.IsWindows()) return;
+		(await Run("open", "--print-url")).Should().Be((0, _url));
+		var profile = new PortalProfile(Config);
+		NamedPipeClientStream Connect() => new(".", profile.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+		using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+		using var queued = Connect();
+		using (var abandoned = Connect())
+		{
+			await abandoned.ConnectAsync(timeout.Token);
+			await queued.ConnectAsync(timeout.Token);
+			await queued.WriteAsync(new byte[] { 1 }, timeout.Token); // status; no request on the first connection
+		}
+		var header = new byte[4];
+		await queued.ReadExactlyAsync(header, timeout.Token);
+		var size = BinaryPrimitives.ReadInt32LittleEndian(header);
+		size.Should().BeInRange(1, 4096);
+		var payload = new byte[size];
+		await queued.ReadExactlyAsync(payload, timeout.Token);
+		JsonSerializer.Deserialize<PortalInstanceInfo>(payload)!.Url.Should().Be(_url);
 	}
 
 	[Fact]
