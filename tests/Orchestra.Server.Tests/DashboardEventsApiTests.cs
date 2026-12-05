@@ -63,32 +63,24 @@ public class DashboardEventsApiTests : IClassFixture<ServerWebApplicationFactory
 		var firstFrame = await ReadSseFrameAsync(reader, cts.Token);
 		firstFrame.Type.Should().Be("connected");
 
-		// Give the endpoint a moment to register its subscriber before we broadcast
-		var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
-		while (broadcaster.SubscriberCount == 0 && DateTime.UtcNow < deadline)
-		{
-			await Task.Delay(25, cts.Token);
-		}
-		broadcaster.SubscriberCount.Should().BeGreaterThan(0);
-
-		// Broadcast a profile change
+		// A registry change (such as the startup scan) can legitimately precede the profile event.
+		broadcaster.BroadcastOrchestrationsChanged("scan");
 		broadcaster.BroadcastProfileActiveSetChanged(
 			activatedOrchestrationIds: new[] { "orch-a", "orch-b" },
 			deactivatedOrchestrationIds: Array.Empty<string>(),
 			trigger: "schedule");
 
-		// Read frames until we see profile-active-set-changed (skipping heartbeats)
+		// Wait for the event under test within the existing cancellation deadline.
 		SseFrame frame;
 		do
 		{
 			frame = await ReadSseFrameAsync(reader, cts.Token);
 		}
-		while (frame.Type == "heartbeat");
+		while (frame.Type != "profile-active-set-changed");
 
-		frame.Type.Should().Be("profile-active-set-changed");
 		using var doc = JsonDocument.Parse(frame.Data);
 		doc.RootElement.GetProperty("trigger").GetString().Should().Be("schedule");
-		doc.RootElement.GetProperty("activatedOrchestrationIds").GetArrayLength().Should().Be(2);
+		doc.RootElement.GetProperty("activatedOrchestrationIds").EnumerateArray().Select(e => e.GetString()).Should().Equal("orch-a", "orch-b");
 	}
 
 	[Fact]
