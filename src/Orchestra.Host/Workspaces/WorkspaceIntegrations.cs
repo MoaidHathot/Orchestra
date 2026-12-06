@@ -11,7 +11,7 @@ public sealed record IntegrationUpdate(string Revision, JsonObject Definition);
 public sealed record IntegrationRemoval(string Revision);
 
 /// <summary>Manages the existing MCP sidecar; runtime activation is explicitly restart-scoped.</summary>
-public sealed class WorkspaceIntegrations(PortalWorkspaceOptions options)
+public sealed class WorkspaceIntegrations(PortalWorkspaceOptions options, McpManager mcpManager)
 {
 	private readonly SemaphoreSlim _gate = WorkspaceSettingsStore.GateFor(Path.Combine(Path.GetDirectoryName(options.ConfigPath)!, OrchestraConfigLoader.McpConfigFileName));
 	private string PathName => Path.Combine(Path.GetDirectoryName(options.ConfigPath)!, OrchestraConfigLoader.McpConfigFileName);
@@ -74,10 +74,25 @@ public sealed class WorkspaceIntegrations(PortalWorkspaceOptions options)
 
 	public async Task<object> TestAsync(string name, CancellationToken token)
 	{
-		using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-		deadline.CancelAfter(TimeSpan.FromSeconds(45));
 		if (!File.Exists(PathName)) throw new ArgumentException("MCP not found.");
 		var definition = OrchestrationParser.ParseNamedMcpFile(PathName, name);
+		var activeDefinition = mcpManager.GlobalMcps.FirstOrDefault(m => m.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+		if (definition is RemoteMcp { Auth.ApprovalInbox: true } || activeDefinition is RemoteMcp { Auth.ApprovalInbox: true })
+		{
+			// The Settings test used to create a detached proxy and acquire credentials outside
+			// the inbox. Use the running connection and the same attributed admission as a step.
+			if (definition is not RemoteMcp { Auth.ApprovalInbox: true } reviewed || activeDefinition is not RemoteMcp { Auth.ApprovalInbox: true } active ||
+				active.Endpoint != reviewed.Endpoint || active.Auth.ClientId != reviewed.Auth.ClientId || active.Auth.TenantId != reviewed.Auth.TenantId ||
+				active.Auth.RedirectUri != reviewed.Auth.RedirectUri || !active.Auth.Scopes.ToHashSet(StringComparer.Ordinal).SetEquals(reviewed.Auth.Scopes) ||
+				!active.AllowedTools!.ToHashSet(StringComparer.Ordinal).SetEquals(reviewed.AllowedTools!))
+				throw new WorkspaceConflictException("Restart Portal to activate this inbox connection before testing it.");
+			var requester = new McpStepRequester("Connection test", "", Guid.NewGuid().ToString("N"), active.Name,
+				"Portal settings", "Verify the connection and list its configured tools.", null, null);
+			using var lease = await mcpManager.AdmitAsync(requester, [active], token) ?? throw new McpAdmissionException("This connection requires inbox admission.");
+			return new { connected = true, toolCount = lease.ToolCounts[active.Name], restartRequired = false };
+		}
+		using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+		deadline.CancelAfter(TimeSpan.FromSeconds(45));
 		if (definition is RemoteMcp { RequiresHost: true } managed)
 		{
 			var names = await ManagedMcpProbe.ListToolsAsync(managed, deadline.Token);

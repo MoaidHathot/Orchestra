@@ -881,7 +881,15 @@ public partial class CopilotAgent : IAgent
 		};
 
 		if (_availableTools is not null)
+		{
 			config.Tools.AvailableTools = [.. _availableTools];
+			// Inbox-admitted tools use host proxy routes. Filtering the model's catalog alone
+			// doesn't stop ambient MCP servers from starting or requesting their own OAuth flow.
+			config.EnableConfigDiscovery = false;
+#pragma warning disable MCPSDK001 // The pinned SDK's host OAuth callback is evaluation-only.
+			config.Mcp.OnAuthRequest = static _ => Task.FromResult<McpAuthResult?>(McpAuthResult.Cancel());
+#pragma warning restore MCPSDK001
+		}
 
 		if (_reasoningLevel is not null)
 		{

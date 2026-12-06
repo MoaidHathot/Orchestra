@@ -37,8 +37,9 @@ On the command line, `open --stop` retains its existing **background-only** beha
 
 Open **Authentication inbox** directly in this window. The desktop launcher (and `open --browser`)
 connects your local user session automatically. If you open a foreground `orchestra portal` by URL,
-choose **Show code in terminal** in the inbox to connect that tab. Microsoft sign-in and workflow
-approvals still happen only when you choose them in the inbox.
+choose **Show code in terminal** in the inbox to connect that tab. Choose **Sign in** there when
+Microsoft needs you. Tool access uses manual review by default; **Approval mode → Enable auto-approve** grants
+pending and future inbox access requests automatically.
 
 ## Put ActionView (or another dashboard) in a tab
 

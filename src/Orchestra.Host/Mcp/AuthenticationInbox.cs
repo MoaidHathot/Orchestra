@@ -8,7 +8,11 @@ using Orchestra.Host.Hosting;
 
 namespace Orchestra.Host.Mcp;
 
-public sealed record InboxSnapshot(IReadOnlyList<InboxRequest> Pending, IReadOnlyList<InboxAudit> History, IReadOnlyList<InboxRule> Rules);
+public sealed record InboxSnapshot(IReadOnlyList<InboxRequest> Pending, IReadOnlyList<InboxAudit> History, IReadOnlyList<InboxRule> Rules)
+{
+	public bool AutoApprove { get; init; }
+	public IReadOnlyList<string> ConnectionsOutsideInbox { get; init; } = [];
+}
 public sealed record InboxNotice(long Sequence, string State);
 internal sealed record InboxRunWait(string RunId, string Step, string Server, string State);
 internal sealed record InboxAttention(string Instance, InboxRunWait[] Waits, InboxNotice[] Notices)
@@ -85,7 +89,21 @@ public sealed partial class AuthenticationInbox : IDisposable
 	}
 	public InboxSnapshot Snapshot(long before = long.MaxValue)
 	{
-		lock (_lock) return new(WaitingRequests().ToList(), Journal.History(before, 50), Journal.Rules());
+		lock (_lock) return new(WaitingRequests().ToList(), Journal.History(before, 50), Journal.Rules()) { AutoApprove = Journal.AutoApproveReviewer is not null };
+	}
+	internal void SetAutoApprove(bool enabled, string reviewer)
+	{
+		lock (_lock)
+		{
+			if (!Enabled) throw new AuthFailure("OperatorNotConfigured");
+			Journal.SetAutoApprove(enabled, reviewer);
+			if (Journal.AutoApproveReviewer is not { } actor) return;
+			// Each waiting run gets the equivalent of allow-once. Sign-in is always an explicit action.
+			var answer = AutoApproval(actor);
+			foreach (var w in _pending.Values.Where(w => !w.Group.SignIn && !w.Token.IsCancellationRequested))
+				if (w.Completion.TrySetResult(answer))
+					_groups.Remove(w.Group.Key); // A switch back to manual should notify even before these waiters unwind.
+		}
 	}
 	internal string? LegacyReviewer(string key) => Verify(key) ? "operator-key:" + Convert.ToHexStringLower(_verifier!)[..12] : null;
 	public bool Revoke(string id, string reviewer = "local-operator") { lock (_lock) return Enabled && Journal.Revoke(id, reviewer); }
@@ -106,6 +124,7 @@ public sealed partial class AuthenticationInbox : IDisposable
 		public readonly TaskCompletionSource<Answer> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 	}
 	private sealed record Answer(string Decision, string? GrantId = null, string? Reviewer = null);
+	private static Answer AutoApproval(string reviewer) => new("AutoApproved", Reviewer: reviewer);
 	private static string Fingerprint(params object?[] fields) => Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(fields)));
 
 	internal async Task<InboxAccess> AuthorizeAsync(McpStepRequester requester, RemoteMcp server, Func<CancellationToken, Task<string[]>> discover,
@@ -142,6 +161,7 @@ public sealed partial class AuthenticationInbox : IDisposable
 			entry = entry with { State = "Discovering", Decision = decision.Decision, GrantRequestId = decision.GrantId,
 				ReviewedBy = decision.Reviewer };
 			Journal.Append(entry);
+			deadline.Token.ThrowIfCancellationRequested();
 			InboxAccount checkedAccount;
 			try { checkedAccount = await _identity.CheckSilentAsync(server, deadline.Token); }
 			catch (Exception ex) when (!signedIn && AuthFailure.IsIdentityFailure(ex) && AuthFailure.From(ex).State == "SignInRequired")
@@ -246,7 +266,11 @@ public sealed partial class AuthenticationInbox : IDisposable
 		{
 			token.ThrowIfCancellationRequested();
 			if (signIn && _signIns.GetValueOrDefault(key) != generation) return new("OperatorSignedIn");
-			if (!signIn && entry.Requester.DefinitionHash is not null && Journal.ActiveGrant(key) is { } grant) return new("SavedRule", grant);
+			if (!signIn)
+			{
+				if (entry.Requester.DefinitionHash is not null && Journal.ActiveGrant(key) is { } grant) return new("SavedRule", grant);
+				if (Journal.AutoApproveReviewer is { } reviewer) return AutoApproval(reviewer);
+			}
 			created = !_groups.TryGetValue(key, out var group);
 			if (created) _groups.Add(key, group = new ActionGroup(key, server, signIn));
 			w = new(entry with { State = signIn ? group!.Interaction is null ? "AwaitingSignIn" : "SigningIn" : "AwaitingApproval", Group = group!.Id }, group, token);

@@ -103,8 +103,11 @@ public class McpManagerStartupTests
 		backend.InitializeCount.Should().Be(2, "a retry must initialize a fresh backend session");
 	}
 
-	[Fact]
-	public async Task OptInStdioBackendStartsOnlyWhenItsRouteIsUsed()
+	[Theory]
+	[InlineData(true, false, false)]
+	[InlineData(null, true, false)]
+	[InlineData(false, true, true)]
+	public async Task StdioStartupHonorsExplicitPreferenceAndInboxWorkspaceDefault(bool? connectOnFirstUse, bool enrollConnection, bool startEagerly)
 	{
 		using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
 		var dir = Directory.CreateTempSubdirectory("orchestra-lazy-stdio-");
@@ -120,13 +123,16 @@ public class McpManagerStartupTests
 				  console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result}));
 				});
 				""");
-			var local = OrchestrationParser.ParseMcps(JsonSerializer.Serialize(new { mcps = new[] { new { name = "external", type = "local", command = "node", arguments = new[] { script, marker }, connectOnFirstUse = true } } })).Single();
+			var local = OrchestrationParser.ParseMcps(JsonSerializer.Serialize(new { mcps = new[] { new { name = "external", type = "local", command = "node", arguments = new[] { script, marker }, connectOnFirstUse } } },
+				new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull })).Single();
 			await using var healthy = new HttpBackend(); await healthy.StartAsync(timeout.Token);
 			await using var manager = CreateManager(); var other = CreateRemoteMcp("other", healthy.Endpoint);
-			await manager.InitializeAsync([local, other], timeout.Token);
+			var reviewed = new RemoteMcp { Name = "reviewed", Type = McpType.Remote, Endpoint = "https://unused.example.test/mcp", Headers = [], AllowedTools = ["read"],
+				Auth = new() { Type = "entra", ApprovalInbox = true, ClientId = Guid.NewGuid(), TenantId = Guid.NewGuid(), Scopes = ["resource/read"] } };
+			await manager.InitializeAsync(enrollConnection ? [local, other, reviewed] : [local, other], timeout.Token);
 			await using var client = await ConnectAsync(manager, other, timeout.Token);
 			(await client.ListToolsAsync(cancellationToken: timeout.Token)).Should().ContainSingle();
-			File.Exists(marker).Should().BeFalse("starting the host and using other routes must not launch this login-capable client");
+			File.Exists(marker).Should().Be(startEagerly, "using an unrelated route must not launch a deferred client");
 			await using var requested = await ConnectAsync(manager, local, timeout.Token);
 			(await requested.ListToolsAsync(cancellationToken: timeout.Token)).Should().ContainSingle(t => t.Name == "echo");
 			(await requested.CallToolAsync("echo", cancellationToken: timeout.Token)).IsError.Should().NotBe(true);

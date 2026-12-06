@@ -324,6 +324,25 @@ export default function AuthenticationInbox({ inbox, fromExecution }: { inbox: R
 												</button>
 											</div>
 										)}
+										{typeof snapshot?.autoApprove === 'boolean' && (
+											<details className="inbox-alert-settings inbox-mode">
+												<summary>
+													<Icons.Shield /><b>Approval mode</b>
+													<span className={'inbox-badge ' + (snapshot.autoApprove ? 'attention' : 'neutral')}>
+														{snapshot.autoApprove ? 'Auto-approve on' : 'Manual review'}
+													</span>
+												</summary>
+												<div>
+													<p>Auto-approve grants all pending and future tool-access requests in this inbox, across all workflows. It stays on after restart. Microsoft sign-in and MFA still require you.</p>
+													<div className="inbox-actions">
+														<button type="button" className="btn" disabled={busy || !!readError}
+															onClick={() => void send('/auto-approve', 'PUT', { enabled: !snapshot.autoApprove })}>
+															{snapshot.autoApprove ? 'Turn off auto-approve' : 'Enable auto-approve'}
+														</button>
+													</div>
+												</div>
+											</details>
+										)}
 										{!snapshot ? (
 											!readError && <p role="status">Loading inbox…</p>
 										) : (
@@ -347,7 +366,7 @@ export default function AuthenticationInbox({ inbox, fromExecution }: { inbox: R
 															<PendingRequests
 																requests={snapshot.pending}
 																busy={busy || !!readError}
-																	decide={decide}
+																decide={decide}
 															/>
 														</>
 													) : (
@@ -371,6 +390,13 @@ export default function AuthenticationInbox({ inbox, fromExecution }: { inbox: R
 															</div>
 														</div>
 													))}
+												{pane === 'pending' && !!snapshot.connectionsOutsideInbox?.length && (
+													<details className="inbox-detail inbox-coverage">
+														<summary>Connections outside this inbox ({snapshot.connectionsOutsideInbox.length})</summary>
+														<p>{snapshot.connectionsOutsideInbox.join(', ')}.</p>
+														<p>These connections may show their own sign-in window when used. To start Microsoft sign-in from this inbox, use a hosted Entra connection with <code>auth.approvalInbox</code> enabled.</p>
+													</details>
+												)}
 												{pane === 'rules' && (
 													<>
 														<div className="inbox-section-intro">

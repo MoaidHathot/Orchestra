@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { describeError } from '../api';
 import { workspaceRequest } from '../workspaceApi';
 
-interface Definition { name: string; type: string; endpoint?: string; command?: string; arguments?: string[]; headers?: Record<string, string>; environment?: Record<string, string>; [key: string]: unknown }
+interface Definition { name: string; type: string; endpoint?: string; command?: string; arguments?: string[]; headers?: Record<string, string>; environment?: Record<string, string>; auth?: { approvalInbox?: boolean }; [key: string]: unknown }
 interface Snapshot { path: string; revision: string; definitions: Definition[] }
 const blank: Definition = { name: '', type: 'Remote', endpoint: '', headers: {} };
 const lines = (map?: Record<string, string>) => Object.entries(map || {}).map(([k, v]) => `${k}=${v}`).join('\n');
@@ -18,6 +18,7 @@ export default function IntegrationSetupPanel(): React.JSX.Element {
   const [pairs, setPairs] = useState('');
   const [args, setArgs] = useState('');
   const [busy, setBusy] = useState(false);
+  const [testingReviewed, setTestingReviewed] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [editingName, setEditingName] = useState<string | null>(null);
@@ -37,10 +38,14 @@ export default function IntegrationSetupPanel(): React.JSX.Element {
       setMessage('Connection saved. Test it here; restart Portal to activate the updated global MCP configuration.');
     } catch (e) { setError(describeError(e)); } finally { setBusy(false); }
   };
-  const test = async (name: string) => {
-    setBusy(true); setError(''); setMessage('Connecting and listing tools…');
-    try { const result = await workspaceRequest<{ toolCount: number }>(`/integrations/${encodeURIComponent(name)}/test`, {}); setMessage(`Connected: ${result.toolCount} tools available. Restart Portal to activate saved configuration changes.`); }
-    catch (e) { setMessage(''); setError(describeError(e)); } finally { setBusy(false); }
+  const test = async ({ name, auth }: Definition) => {
+    setTestingReviewed(auth?.approvalInbox === true);
+    setBusy(true); setError(''); setMessage(auth?.approvalInbox ? 'Checking access. Review any approval or sign-in request in the Authentication inbox.' : 'Connecting and listing tools…');
+    try {
+      const result = await workspaceRequest<{ toolCount: number; restartRequired: boolean }>(`/integrations/${encodeURIComponent(name)}/test`, {});
+      setMessage(`Connected: ${result.toolCount} ${result.toolCount === 1 ? 'tool' : 'tools'} available.${result.restartRequired ? ' Restart Portal to activate saved configuration changes.' : ''}`);
+    }
+    catch (e) { setMessage(''); setError(describeError(e)); } finally { setBusy(false); setTestingReviewed(false); }
   };
   const remove = async () => {
     if (!snapshot || !editingName) return;
@@ -55,8 +60,9 @@ export default function IntegrationSetupPanel(): React.JSX.Element {
     {snapshot && <p className="workspace-path">Saved in <code>{snapshot.path}</code></p>}
     {error && <div role="alert" className="workspace-error">{error}</div>}
     {message && <p role="status">{message}</p>}
+    {testingReviewed && <button type="button" className="btn" onClick={() => window.dispatchEvent(new Event('orchestra:review-inbox'))}>Open authentication inbox</button>}
     <div className="workspace-actions"><button className="btn" onClick={() => edit(blank)}>New connection</button>
-      {snapshot?.definitions.map(d => <span className="workspace-connection" key={d.name}><button className="btn" onClick={() => edit({ ...d, type: d.type.toLowerCase() === 'local' ? 'Local' : 'Remote' })}>{d.name}</button><button className="btn" disabled={busy} onClick={() => { void test(d.name); }} aria-label={`Test ${d.name}`}>Test</button></span>)}
+      {snapshot?.definitions.map(d => <span className="workspace-connection" key={d.name}><button className="btn" onClick={() => edit({ ...d, type: d.type.toLowerCase() === 'local' ? 'Local' : 'Remote' })}>{d.name}</button><button className="btn" disabled={busy} onClick={() => { void test(d); }} aria-label={`Test ${d.name}`}>Test</button></span>)}
     </div>
     <form onSubmit={e => { void save(e); }}>
       <label className="workspace-field">Connection name<input className="form-input" value={draft.name} disabled={editingName !== null} onChange={e => setDraft(d => ({ ...d, name: e.target.value }))} required /></label>

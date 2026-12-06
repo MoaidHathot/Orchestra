@@ -2,9 +2,9 @@ namespace Orchestra.Engine;
 
 public class LocalMcp : Mcp
 {
-	/// <summary>For a registered stdio backend that may prompt: don't start it to validate the host. Connect on its first use instead.</summary>
-	[System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-	public bool ConnectOnFirstUse { get; init; }
+	/// <summary>Defer this registered stdio backend until requested. If omitted, defer in workspaces with an inbox-enrolled connection.</summary>
+	[System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+	public bool? ConnectOnFirstUse { get; init; }
 	public required string Command { get; init; }
 	public required string[] Arguments { get; init; }
 	public string? WorkingDirectory { get; init; }

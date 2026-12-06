@@ -11,6 +11,17 @@ scopes it needs, why, and how the request ended**. An approved connection uses t
 provider's silent token flow. Only an operator's **Sign in** action can start interactive
 authentication for a waiting request. An Orchestra approval is not Entra consent or MFA.
 
+**To approve all inbox access requests automatically:** in a connected Portal window, open
+**Authentication inbox → Approval mode → Enable auto-approve**. Manual review is the default.
+Enabling it grants the equivalent of **Allow once** to every waiting tool-access request and to
+new requests across this workspace, even with the window closed or the host restarted. Open
+**Approval mode → Turn off auto-approve** to resume manual review for new requests. It creates
+no saved rules and does not revoke access already granted to a running step. Existing saved
+rules still apply. Activity identifies automatic decisions as **Auto-approved**.
+
+If Microsoft needs you to choose an account, give consent, or complete MFA, the request still
+waits for **Sign in** in the inbox. That button opens Microsoft's own sign-in page.
+
 ## Pilot one step
 
 1. Open **Dashboard → Authentication inbox**. With `orchestra open`, `orchestra open --browser`,
@@ -48,6 +59,9 @@ authentication for a waiting request. An Orchestra approval is not Entra consent
 - **Pending** shows requests that currently need a decision or sign-in. Each card identifies the workflow, step, run, account, purpose, tools and delegated scopes. A badge beside the dashboard’s inbox button shows the number still waiting.
 - **Saved rules** shows which workflow step may use which service, which account it uses, and when its rule expires. Expand **Request details** for exact tools and identifiers. **Revoke** removes the saved rule.
 - **Activity** groups the events on each page by request and labels outcomes in plain language. Expand a row for its timeline, diagnostic code and correlation ID. Routine token activity has its own disclosure. Use **Older events** for earlier entries.
+- **Settings → Connections → Test** uses the running connection's inbox for an enrolled service.
+  Its request is labeled **Connection test**. Use **Open authentication inbox** from Settings to
+  answer it. Restart Portal before testing changes to an enrolled connection's tools or identity.
 
 ## Decisions and failures
 
@@ -76,7 +90,8 @@ authentication for a waiting request. An Orchestra approval is not Entra consent
 
 ## Audit and operating boundary
 
-The host stores append-only transitions and revocable rules at `dataPath/authentication-inbox/audit.db`.
+The host stores append-only transitions, approval mode changes, and revocable rules at
+`dataPath/authentication-inbox/audit.db`. Hosts using that data directory share the saved mode.
 The history can be paged by sequence. Pending waits cannot be answered after cancellation or replayed
 on restart. One running inbox owns a data directory at a time. Back up or archive the database with
 the host stopped; no automatic deletion is performed. Restrict its directory to the operator/service
@@ -97,15 +112,23 @@ Existing headless API integrations that explicitly configure `ORCHESTRA_AUTH_INB
 may still use their verifier-backed header. The desktop and launcher-opened browser do not use it.
 
 Protected data-plane routes require short-lived, per-step capabilities. An aggregate MCP route
-cannot grant access to an enrolled backend. A rule for the hosted connection does not authorize
-an independently launched CLI. Desktop prompts created by other processes, arbitrary Command
-steps, external services, and manual `orchestra mcp connect` invocations are outside this inbox.
-For investigation of such prompts, use the identity provider's sign-in log and correlation ID.
+cannot grant access to an enrolled backend. Copilot sessions with an inbox allowlist use only
+explicit MCP configuration and decline SDK-side OAuth challenges; the host owns authentication.
 
-A global **local (stdio)** MCP which manages its own login can set `"connectOnFirstUse": true`
-in `orchestra.mcp.json`. This prevents host startup from launching it just to list its tools.
-Using that backend later can still open its own sign-in; use managed Entra connections when
-authentication must wait for an explicit inbox action.
+### If a sign-in window opens without an inbox request
+
+Open **Pending → Connections outside this inbox** to see which registered connections manage
+access separately. When at least one connection is enrolled, the host now leaves local (stdio)
+MCP helpers stopped until used, unless explicitly configured with `"connectOnFirstUse": false`.
+In a step that mixes reviewed and unreviewed MCPs, inbox admission happens before the host probes
+the other connections. Without an enrolled connection, set `"connectOnFirstUse": true` on a
+local helper to defer its startup.
+
+A helper you actually use can still open its own login. For inbox-controlled Microsoft sign-in,
+use the hosted Entra connection by name instead of invoking its CLI or a separate proxy. A
+standalone process, Command/Script step, external service, provider setup, or an explicit
+`orchestra mcp connect` has its own sign-in flow. For an unrecognized prompt, match its application
+and time (or correlation ID) against the identity provider's sign-in log.
 
 Desktop alerts use generic approval, sign-in or failure text. Windows uses a per-profile sender and a fixed review-only activation. The HTTPS webhook contains only the request ID, status, server, workflow, run and step, never a token,
 prompt, callback URL or approval link. Equal failures on a connection are coalesced for two minutes;

@@ -23,6 +23,82 @@ namespace Orchestra.Portal.E2E;
 public class AuthenticationInboxUiTests
 {
 	[Fact]
+	public async Task ConnectionTestUsesInboxSignIn_AndOperatorCanAutoApprovePendingAndFutureRequests()
+	{
+		var dir = Directory.CreateTempSubdirectory("orchestra-inbox-mode-").FullName;
+		try
+		{
+			var configPath = Path.Combine(dir, "orchestra.json");
+			File.WriteAllText(configPath, "{}");
+			File.WriteAllText(Path.Combine(dir, "portal-onboarding.json"), "{\"showWelcome\":false}");
+			await using var factory = new Factory(dir, managedRuns: true);
+			factory.UseKestrel(0); using var http = factory.CreateClient();
+			var inbox = factory.Services.GetRequiredService<AuthenticationInbox>();
+			var profile = new PortalProfile(configPath, Path.Combine(dir, "local"));
+			await using var instance = new PortalInstance();
+			instance.Claim(profile, false, factory.Services.GetRequiredService<IHostApplicationLifetime>(), () => 0, inbox);
+			instance.Ready([http.BaseAddress!.ToString()]);
+			var launch = (await profile.LaunchPageAsync((await profile.ContactAsync(false, default))!, default))!;
+			var sidecar = Path.Combine(dir, "orchestra.mcp.json");
+			const string definitions = """
+				{"mcps":[{"name":"workiq","type":"remote","endpoint":"https://work.example.test/mcp","allowedTools":["ask"],"auth":{"approvalInbox":true,"type":"entra","clientId":"10000000-0000-0000-0000-000000000001","tenantId":"11111111-2222-3333-4444-555555555555","scopes":["resource/read"]}},
+				{"name":"external-helper","type":"local","command":"unused-fixture","arguments":[]}]}
+				""";
+			File.WriteAllText(sidecar, definitions);
+			await factory.Services.GetRequiredService<McpManager>().InitializeAsync(OrchestrationParser.ParseMcps(definitions));
+			factory.Identity.NoAccount = true;
+			using var pw = await Playwright.CreateAsync();
+			await using var browser = await pw.Chromium.LaunchAsync(new() { Headless = true });
+			var page = await browser.NewPageAsync();
+			await page.GotoAsync(new Uri(launch).AbsoluteUri, new() { WaitUntil = WaitUntilState.Commit });
+			await page.WaitForURLAsync(http.BaseAddress.ToString());
+			const string mode = "/api/auth-inbox/auto-approve";
+			(await http.PutAsJsonAsync(mode, new { enabled = true })).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+			using (var foreign = new HttpRequestMessage(HttpMethod.Put, mode) { Content = JsonContent.Create(new { enabled = true }) })
+			{
+				foreign.Headers.Add("Origin", "https://unrelated.example.test");
+				foreign.Headers.Add("X-Orchestra-Inbox-Session", await page.EvaluateAsync<string>("() => sessionStorage.getItem('orchestra.inbox.session')"));
+				(await http.SendAsync(foreign)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+			}
+			inbox.Snapshot().AutoApprove.Should().BeFalse();
+
+			await page.GetByRole(AriaRole.Button, new() { Name = "Settings", Exact = true }).ClickAsync();
+			var settings = page.GetByRole(AriaRole.Dialog, new() { Name = "Orchestra workspace" });
+			await settings.GetByRole(AriaRole.Tab, new() { Name = "Connections" }).ClickAsync();
+			var test = settings.GetByRole(AriaRole.Button, new() { Name = "Test workiq" });
+			await test.ClickAsync();
+			await settings.GetByRole(AriaRole.Button, new() { Name = "Open authentication inbox" }).ClickAsync();
+			var dialog = page.GetByRole(AriaRole.Dialog, new() { Name = "Authentication inbox" });
+			var signIn = dialog.GetByRole(AriaRole.Button, new() { Name = "Sign in to workiq" });
+			await signIn.WaitForAsync(); factory.Identity.Interactions.Should().Be(0);
+			await signIn.ClickAsync();
+			await dialog.GetByRole(AriaRole.Button, new() { Name = "Allow once" }).WaitForAsync();
+			await dialog.GetByText("Connections outside this inbox (1)").ClickAsync();
+			await dialog.GetByText("external-helper.", new() { Exact = true }).WaitForAsync();
+			await dialog.GetByText("Approval mode", new() { Exact = true }).ClickAsync();
+			await dialog.GetByRole(AriaRole.Button, new() { Name = "Enable auto-approve" }).ClickAsync();
+			await dialog.GetByRole(AriaRole.Button, new() { Name = "Turn off auto-approve" }).WaitForAsync();
+			await dialog.GetByText("No pending requests.").WaitForAsync();
+			await dialog.GetByRole(AriaRole.Button, new() { Name = "Close authentication inbox" }).ClickAsync();
+			await settings.GetByText("Connected: 1 tool available.").WaitForAsync();
+			await test.ClickAsync(); // Host approves this one even with the inbox closed.
+			await settings.GetByText("Connected: 1 tool available.").WaitForAsync();
+			inbox.Snapshot().History.Where(e => e.Request.State == "Ready").Should().HaveCount(2).And.OnlyContain(e =>
+				e.Request.Decision == "AutoApproved" && e.Request.ReviewedBy!.StartsWith("local-session:") && e.Request.Requester.Trigger == "Portal settings");
+			factory.Identity.Interactions.Should().Be(1);
+			await settings.GetByRole(AriaRole.Button, new() { Name = "Close workspace" }).ClickAsync();
+			await page.GetByRole(AriaRole.Button, new() { Name = "Authentication inbox", Exact = true }).ClickAsync();
+			await dialog.GetByText("Approval mode", new() { Exact = true }).ClickAsync();
+			await dialog.GetByRole(AriaRole.Button, new() { Name = "Turn off auto-approve" }).ClickAsync();
+			await dialog.GetByText("Manual review", new() { Exact = true }).WaitForAsync();
+			// A saved edit must not silently test the old route, or fall back to a detached credential.
+			File.WriteAllText(sidecar, definitions.Replace("work.example.test", "changed.example.test"));
+			(await http.PostAsync("/api/workspace/integrations/workiq/test", null)).StatusCode.Should().Be(HttpStatusCode.Conflict);
+		}
+		finally { await OnboardingUiTests.DeleteDirectoryAsync(dir); }
+	}
+
+	[Fact]
 	public async Task CardAndExecution_ReviewOnlyThisRunsAccess_AndReturnToItsLiveStream()
 	{
 		var dir = Directory.CreateTempSubdirectory("orchestra-run-inbox-").FullName;

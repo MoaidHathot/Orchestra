@@ -38,6 +38,9 @@ export interface Snapshot {
 	pending: InboxRequest[];
 	history: Audit[];
 	rules: { id: string; expires: string; scope: InboxRequest }[];
+	// Only the full, operator-authenticated inbox snapshot includes workspace settings.
+	autoApprove?: boolean;
+	connectionsOutsideInbox?: string[];
 }
 /** Protected /attention projection. No decision handles or account data are needed on cards. */
 export interface InboxRunWait {
@@ -60,6 +63,7 @@ const labels: Record<string, string> = {
 	PolicyBlocked: 'Blocked by policy',
 	RuleRevoked: 'Rule revoked',
 	SavedRule: 'Saved rule',
+	AutoApproved: 'Auto-approved',
 	OperatorAllowedOnce: 'Allowed once',
 	OperatorRemembered: 'Rule saved',
 	OperatorDenied: 'Denied',
@@ -231,7 +235,7 @@ export function PendingRequests({
 						<Details r={r} showPurpose={false} />
 						{sign ? (
 							<p className="inbox-action-hint">
-								Signing in connects the account. It does not grant tool access.
+								Sign in opens Microsoft’s sign-in page. Tool access is decided separately.
 							</p>
 						) : (
 							requests.some((other) => other.id !== r.id && !!r.group && other.group === r.group) && (

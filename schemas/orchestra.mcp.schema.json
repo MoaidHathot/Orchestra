@@ -53,8 +53,8 @@
                 "minLength": 1
               },
               "connectOnFirstUse": {
-                "type": "boolean", "default": false,
-                "description": "Delay launching and probing this global stdio server until its route is used. Useful for external clients that open sign-in during tool discovery. The client still owns its authentication."
+                "type": "boolean",
+                "description": "Delay launching and probing this global stdio server until its route is used. Defaults to true when a connection in this workspace uses auth.approvalInbox, otherwise false. Set false for explicit startup validation. The client owns its authentication."
               },
               "arguments": {
                 "type": "array",

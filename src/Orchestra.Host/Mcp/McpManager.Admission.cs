@@ -18,18 +18,22 @@ public partial class McpManager
 	{
 		var definitions = requested.DistinctBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
 			.Select(Definition).ToArray();
-		if (!definitions.OfType<RemoteMcp>().Any(m => m.Auth is not null)) return null;
-		var isolated = definitions.OfType<RemoteMcp>().Any(m => m.Auth?.ApprovalInbox == true);
+		var isolated = definitions.Any(m => m is RemoteMcp { Auth.ApprovalInbox: true });
+		// A sibling's discovery can start an external program with its own sign-in. Complete
+		// managed admissions first, regardless of the order in the workflow/subagents.
+		var required = isolated ? definitions.OrderByDescending(m => m is RemoteMcp { Auth.ApprovalInbox: true }).ToArray()
+			: definitions.Where(m => m is RemoteMcp { Auth: not null }).ToArray();
+		if (required.Length == 0) return null;
+		if (required.FirstOrDefault(m => !_globalMcpNames.Contains(m.Name)) is { } missing)
+			throw new McpAdmissionException($"MCP '{missing.Name}' must be a registered host connection for this step.");
 		var counts = new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase);
 		var tools = new List<string>();
 		var tickets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 		var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
 		try
 		{
-			foreach (var server in definitions)
+			foreach (var server in required)
 			{
-				if (!isolated && server is not RemoteMcp { Auth: not null }) continue;
-				if (!_globalMcpNames.Contains(server.Name)) throw new McpAdmissionException($"MCP '{server.Name}' must be a registered host connection for this step.");
 				string[] names;
 				if (server is RemoteMcp { Auth.ApprovalInbox: true } reviewed)
 				{

@@ -12,6 +12,7 @@ public static class AuthenticationInboxApi
 	public sealed record Response(string Group, string Decision);
 	public sealed record AlertPreference(bool Enabled);
 	public sealed record PairingAnswer(string RequestId, string Code);
+	public sealed class ApprovalPreference { public required bool Enabled { get; init; } }
 	private static readonly object Reviewer = new();
 	private static string Origin(HttpContext http) => $"{http.Request.Scheme}://{http.Request.Host}";
 	private static bool Local(HttpContext http)
@@ -75,7 +76,16 @@ public static class AuthenticationInboxApi
 			if (reviewer is null) return Results.Unauthorized();
 			http.Items[Reviewer] = reviewer; return await next(invocation);
 		});
-		control.MapGet("", (AuthenticationInbox inbox, long? before) => Results.Ok(inbox.Snapshot(before ?? long.MaxValue)));
+		control.MapGet("", (AuthenticationInbox inbox, McpManager manager, long? before) => Results.Ok(inbox.Snapshot(before ?? long.MaxValue) with
+		{
+			ConnectionsOutsideInbox = manager.GlobalMcps.Where(m => m is not Engine.RemoteMcp { Auth.ApprovalInbox: true })
+				.Select(m => m.Name).Order(StringComparer.OrdinalIgnoreCase).ToArray(),
+		}));
+		control.MapPut("/auto-approve", (ApprovalPreference preference, AuthenticationInbox inbox, HttpContext http) =>
+		{
+			inbox.SetAutoApprove(preference.Enabled, (string)http.Items[Reviewer]!);
+			return Results.NoContent();
+		});
 		control.MapGet("/attention", (AuthenticationInbox inbox, string? instance, long? after) => Results.Ok(inbox.Attention(instance, after ?? 0)));
 		control.MapGet("/runs/{runId}/pending", (string runId, AuthenticationInbox inbox) => Results.Ok(inbox.PendingForRun(runId)));
 		control.MapGet("/notifications", (DesktopInboxAlerts alerts) => Results.Ok(alerts.Status));

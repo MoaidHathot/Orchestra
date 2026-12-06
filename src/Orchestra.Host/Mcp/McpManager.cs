@@ -1002,15 +1002,16 @@ public partial class McpManager : IMcpResolver, IMcpStepAdmission, IAsyncDisposa
 		var clients = app.Services.GetRequiredService<McpClientManager>();
 		var registrar = app.Services.GetRequiredService<IPerServerProxyRegistrar>();
 		var timeoutSeconds = Math.Max(1, _mcpServerOptions.BackendStartupTimeoutSeconds);
+		var inboxConfigured = globalMcps.Any(m => m is RemoteMcp { Auth.ApprovalInbox: true });
 
 		// Connect serially so local package launchers do not race one another during
 		// startup, and stop immediately on the first failure. Services are already ready.
 		foreach (var mcp in globalMcps)
 		{
 			if (mcp is RemoteMcp { Auth: not null } && !ProbeDelegatedAtStartup) continue;
-			// These stdio servers are already registered with WithDeferConnection above. Some clients
-			// open their own interactive sign-in even on tools/list. Leave them asleep until requested.
-			if (mcp is LocalMcp { ConnectOnFirstUse: true }) continue;
+			// A local helper can open its own login as soon as it starts, even on tools/list.
+			// In an inbox workspace, don't launch unrelated helpers just to open the Portal.
+			if (mcp is LocalMcp local && (local.ConnectOnFirstUse ?? inboxConfigured)) continue;
 			var target = mcp is RemoteMcp remote ? remote.Endpoint : ((LocalMcp)mcp).Command;
 			using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 			timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));

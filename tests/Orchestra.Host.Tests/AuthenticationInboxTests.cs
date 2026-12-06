@@ -21,6 +21,90 @@ public class AuthenticationInboxTests : IDisposable
 	private static Task<string[]> Discover(CancellationToken _) => Task.FromResult(new[] { "ask", "retrieve" });
 
 	[Fact]
+	public async Task AutoApproveSettlesPendingAndFutureRequestsOnce_PersistsUntilDisabled()
+	{
+		const string actor = "local-session:fixture";
+		using (var inbox = Open())
+		{
+			inbox.Snapshot().AutoApprove.Should().BeFalse();
+			var runs = Enumerable.Range(1, 3).Select(n => inbox.AuthorizeAsync(Request with { RunId = $"run-{n}", Step = $"step-{n}" }, Server(), Discover, default)).ToArray();
+			var before = inbox.Snapshot().Pending;
+			before.Should().HaveCount(3);
+			inbox.SetAutoApprove(true, actor);
+			(await Task.WhenAll(runs)).Should().OnlyContain(a => a.GrantId == null && a.Request.Decision == "AutoApproved" && a.Request.ReviewedBy == actor);
+			(await inbox.DecideAsync(before[0].Id, before[0].Group!, "deny", default)).Should().BeFalse();
+			var notice = inbox.LatestNotice;
+			await inbox.AuthorizeAsync(Request with { DefinitionHash = null }, Server(), Discover, default);
+			inbox.LatestNotice.Should().Be(notice);
+			var snapshot = inbox.Snapshot();
+			snapshot.Pending.Should().BeEmpty(); snapshot.Rules.Should().BeEmpty();
+			snapshot.History.Where(e => e.Request.State == "Ready").Should().HaveCount(4)
+				.And.OnlyContain(e => e.Request.Decision == "AutoApproved" && e.Request.ReviewedBy == actor);
+		}
+		using (var restored = Open())
+		{
+			restored.Snapshot().AutoApprove.Should().BeTrue();
+			(await restored.AuthorizeAsync(Request, Server(), Discover, default)).Request.ReviewedBy.Should().Be(actor);
+			restored.SetAutoApprove(false, "another-session");
+		}
+		using var manual = Open();
+		manual.Snapshot().AutoApprove.Should().BeFalse();
+		var waiting = manual.AuthorizeAsync(Request, Server(), Discover, default);
+		var row = manual.Snapshot().Pending.Single();
+		await manual.DecideAsync(row.Id, row.Group!, "deny", default);
+		await waiting.Invoking(t => t).Should().ThrowAsync<McpAdmissionException>().WithMessage("*Denied*");
+	}
+
+	[Fact]
+	public async Task AutoApproveDoesNotAnswerSignInOrBypassAccountPolicyAndToolChecks()
+	{
+		using var inbox = Open();
+		_identity.NeedsLogin = true;
+		var run = inbox.AuthorizeAsync(Request, Server(), Discover, default);
+		inbox.SetAutoApprove(true, "local-session:fixture");
+		var row = inbox.Snapshot().Pending.Single(); row.State.Should().Be("AwaitingSignIn");
+		_identity.Interactions.Should().Be(0);
+		(await inbox.DecideAsync(row.Id, row.Group!, "allow-once", default)).Should().BeFalse();
+		_identity.Finish.TrySetResult();
+		await inbox.DecideAsync(row.Id, row.Group!, "sign-in", default);
+		var access = await run; access.Request.Decision.Should().Be("AutoApproved");
+		_identity.Account = "different"; inbox.IsValid(access, Server()).Should().BeFalse();
+		Func<Task> missingTool = () => inbox.AuthorizeAsync(Request, Server("unknown-tool"), Discover, default);
+		await missingTool.Should().ThrowAsync<McpAdmissionException>().WithMessage("*DiscoveryFailed*");
+		_identity.Blocked = true;
+		Func<Task> blocked = () => inbox.AuthorizeAsync(Request, Server(), Discover, default);
+		await blocked.Should().ThrowAsync<McpAdmissionException>().WithMessage("*PolicyBlocked*");
+		_identity.Interactions.Should().Be(1);
+	}
+
+	[Fact]
+	public async Task MixedStep_DoesNotProbeExternalHelpersBeforeInboxAdmission()
+	{
+		using var inbox = Open();
+		var local = new LocalMcp { Type = McpType.Local, Name = "external", Command = "fixture", Arguments = [] };
+		Engine.Mcp[] servers = [local, Server()];
+		await using var manager = new DiscoveryRecorder(inbox);
+		await manager.InitializeAsync(servers);
+		var denied = manager.AdmitAsync(Request, servers, default);
+		var row = inbox.Snapshot().Pending.Single();
+		manager.Probed.Should().BeEmpty();
+		await inbox.DecideAsync(row.Id, row.Group!, "deny", default);
+		await denied.Invoking(t => t).Should().ThrowAsync<McpAdmissionException>();
+		manager.Probed.Should().BeEmpty();
+		var approved = manager.AdmitAsync(Request, servers, default);
+		row = inbox.Snapshot().Pending.Single();
+		await inbox.DecideAsync(row.Id, row.Group!, "allow-once", default);
+		using var lease = await approved;
+		manager.Probed.Should().Equal("workiq", "external");
+	}
+	private sealed class DiscoveryRecorder(AuthenticationInbox inbox) : McpManager(NullLogger<McpManager>.Instance, inbox: inbox)
+	{
+		public List<string> Probed { get; } = [];
+		protected override Task StartProxyAsync(Engine.Mcp[] servers, CancellationToken token) => Task.CompletedTask;
+		protected override Task<string[]> ListAdmissionToolsAsync(string name, CancellationToken token) { Probed.Add(name); return Discover(token); }
+	}
+
+	[Fact]
 	public async Task FourRequests_OneChallenge_SeparateAudits_ThenSilentReuseAfterRestart()
 	{
 		using (var inbox = Open())

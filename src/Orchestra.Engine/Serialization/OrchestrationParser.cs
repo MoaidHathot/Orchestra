@@ -426,7 +426,7 @@ public static class OrchestrationParser
 						: [],
 					WorkingDirectory = ResolveWorkingDirectory(root, context),
 					Environment = ReadEnvironment(root, name),
-					ConnectOnFirstUse = hasDeferred && deferred.GetBoolean(),
+					ConnectOnFirstUse = hasDeferred ? deferred.GetBoolean() : null,
 					Timeout = timeout,
 					TimeoutTemplate = timeoutTemplate,
 				},

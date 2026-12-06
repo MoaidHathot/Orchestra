@@ -23,7 +23,8 @@ public class CopilotAgentSessionTuningTests
 		bool enableConfigDiscovery = false,
 		bool enableOnDemandInstructionDiscovery = false,
 		string[]? instructionDirectories = null,
-		string[]? skillDirectories = null)
+		string[]? skillDirectories = null,
+		string[]? availableTools = null)
 	{
 		return new CopilotAgent(
 			clientPool: new FixedCopilotClientPool(new CopilotSdkClientAdapter(new CopilotClient(new() { Mode = CopilotClientMode.CodingAgent }), ownsClient: false)),
@@ -50,7 +51,8 @@ public class CopilotAgentSessionTuningTests
 			gitHubToken: gitHubToken,
 			instructionDirectories: instructionDirectories,
 			enableConfigDiscovery: enableConfigDiscovery,
-			enableOnDemandInstructionDiscovery: enableOnDemandInstructionDiscovery);
+			enableOnDemandInstructionDiscovery: enableOnDemandInstructionDiscovery,
+			availableTools: availableTools);
 	}
 
 	// Every ReasoningLevel member must map to the exact lower-case string the Copilot CLI
@@ -190,6 +192,22 @@ public class CopilotAgentSessionTuningTests
 			config.Instructions.Directories.Should().Equal("instructions");
 			config.Skills.Directories.Should().Equal("skills");
 		}
+	}
+
+	[Fact]
+	public async Task InboxAdmittedSessionsUseOnlyHostMcpAuthentication_OnCreateAndResume()
+	{
+#pragma warning disable MCPSDK001
+		var agent = CreateAgent(enableConfigDiscovery: true, availableTools: ["mcp:work-ask"]);
+		var create = agent.BuildSessionConfig();
+		foreach (var config in new SessionOptionsBase[] { create, agent.BuildResumeSessionConfig(create) })
+		{
+			config.EnableConfigDiscovery.Should().BeFalse();
+			var challenge = new McpAuthContext { SessionId = "session", RequestId = "req", ServerName = "other", ServerUrl = "https://example.test/mcp", Reason = McpOauthRequestReason.Initial };
+			(await config.Mcp.OnAuthRequest!(challenge))!.Cancelled.Should().BeTrue();
+		}
+		CreateAgent(enableConfigDiscovery: true).BuildSessionConfig().Mcp.OnAuthRequest.Should().BeNull();
+#pragma warning restore MCPSDK001
 	}
 
 	[Fact]

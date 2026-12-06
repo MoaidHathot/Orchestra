@@ -105,10 +105,13 @@ Run **`orchestra doctor`** to see which file is actually in effect and whether i
 ### Global MCP startup
 
 Execution hosts, including `orchestra portal`, validate global MCPs before startup completes,
-except for delegated Entra connections, which authenticate silently on first use. Startup proceeds in this order:
+except for delegated Entra connections and deferred local helpers. Local (stdio) MCPs default to
+first use when the workspace has an inbox-enrolled connection, so opening Portal does not start
+a helper that may show its own login. `connectOnFirstUse: true` or `false` on a local entry
+explicitly selects first use or startup validation. Startup proceeds in this order:
 
 1. Start managed services and wait for their configured readiness checks.
-2. Connect each non-delegated global MCP and perform `tools/list` where supported. This also checks backends
+2. Connect each non-deferred global MCP and perform `tools/list` where supported. This also checks backends
    behind another proxy that defers authentication until discovery.
 3. Start serving the portal and executing orchestrations.
 

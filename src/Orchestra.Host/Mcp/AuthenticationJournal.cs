@@ -19,6 +19,8 @@ internal sealed class AuthenticationJournal : IDisposable
 	private readonly SqliteConnection _db;
 	private readonly Lock _lock = new();
 	private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+	// The inbox serializes approval decisions and mode changes. Null is manual review.
+	internal string? AutoApproveReviewer { get; private set; }
 	public AuthenticationJournal(string root)
 	{
 		var path = Path.Combine(root, "authentication-inbox");
@@ -35,8 +37,11 @@ internal sealed class AuthenticationJournal : IDisposable
 				CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, id TEXT NOT NULL, at TEXT NOT NULL, data TEXT NOT NULL);
 				CREATE INDEX IF NOT EXISTS events_by_request ON events(id,seq);
 				CREATE TABLE IF NOT EXISTS rules(id TEXT PRIMARY KEY, request TEXT NOT NULL, expires TEXT NOT NULL);
+				CREATE TABLE IF NOT EXISTS approval_mode(seq INTEGER PRIMARY KEY, at TEXT NOT NULL, enabled INTEGER NOT NULL, reviewer TEXT NOT NULL);
 				""");
 			create.ExecuteNonQuery();
+			using (var mode = Command("SELECT CASE WHEN enabled=1 THEN reviewer END FROM approval_mode ORDER BY seq DESC LIMIT 1"))
+				AutoApproveReviewer = mode.ExecuteScalar() as string;
 			var unfinished = new List<InboxRequest>();
 			using (var query = Command("""
 				SELECT data FROM events JOIN (SELECT max(seq) AS seq FROM events GROUP BY id) USING(seq)
@@ -54,6 +59,18 @@ internal sealed class AuthenticationJournal : IDisposable
 		var cmd = _db.CreateCommand(); cmd.CommandText = sql;
 		foreach (var (key, value) in values) cmd.Parameters.AddWithValue(key, value);
 		return cmd;
+	}
+
+	internal void SetAutoApprove(bool enabled, string reviewer)
+	{
+		lock (_lock)
+		{
+			if (enabled == (AutoApproveReviewer is not null)) return;
+			using var cmd = Command("INSERT INTO approval_mode(at,enabled,reviewer) VALUES($at,$enabled,$reviewer)",
+				("$at", DateTimeOffset.UtcNow.ToString("O")), ("$enabled", enabled), ("$reviewer", reviewer));
+			cmd.ExecuteNonQuery();
+			AutoApproveReviewer = enabled ? reviewer : null;
+		}
 	}
 
 	public void Append(InboxRequest entry, string? rememberScope = null)
