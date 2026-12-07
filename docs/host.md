@@ -751,6 +751,24 @@ it when the source supports that. Schemas: `schemas/watchers/v1/fetcher-input.sc
 and `fetcher-output.schema.json`; stdout larger than 16 MB, a non-zero exit, a timeout, or
 output that fails the schema counts as a failed tick.
 
+**Calling an inbox-managed MCP from a watcher.** Set `"managedMcp": "mail"` in the watcher's
+`fetch` block in `orchestra.watchers.json`. Use the name of a remote connection with
+`auth.approvalInbox: true` and an exact `allowedTools` list in `orchestra.mcp.json`. Restart the
+host after changing either sidecar. Inline trigger definitions cannot grant this access.
+
+For each hosted poll, stdin then also contains `managedMcp: { name, url, key }`. POST JSON
+`{ "name": "GetMessage", "arguments": { "id": "…" } }` to that binding's loopback `url`, with
+`Content-Type: application/json`, a content length (up to 1 MiB), and `X-Orchestra-Watcher-Key: <key>`.
+Read the MCP tool result (`content`, optional `structuredContent`, `isError`) from the response.
+Use the supplied URL only: do not follow redirects, forward the key to another program, or include
+the binding in logs, items or cursors. This is a local poll capability, not a Microsoft token.
+
+The first allowed call goes through the [authentication inbox](authentication-inbox.md); other calls
+in that poll reuse its admission. A missing sign-in waits there for the operator. Fetch timeout,
+cancellation and process exit bound access. When mail is optional, a fetcher can keep its mail
+cursor on failure and continue polling its other sources. Standalone `orchestra watcher test`
+does not issue live bindings; use a fixture for offline tests.
+
 **Dedup.** Per (watcher, orchestration). `fifo` (default) remembers the most recent
 `maxEntries` keys for `ttlDays`; `presence` tracks the keys currently visible at the source and
 forgets one after it has been absent for `graceTicks` (default 3) ticks. Without `dedup.key`

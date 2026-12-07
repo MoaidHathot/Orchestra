@@ -211,7 +211,8 @@ protocol, the extracted items with their dedup keys, and the cursor before/after
 `--subscribers a,b` it also shows which items each simulated subscriber would dispatch
 (`new` vs `seen`); `--save-state` / `--from-state` carry the cursor and seen keys between
 runs, and `--ticks N` chains several fetches in one go. Read-only: it never starts the host,
-touches its watcher state or launches an orchestration.
+touches its watcher state or launches an orchestration. A fetcher declaring `managedMcp` needs
+the running host's inbox; the offline tester reports that requirement without starting the fetcher.
 
 Exit `0` when every tick fetched, validated and extracted cleanly; `1` on a fetch failure,
 invalid output or a bad `items.jsonPath`; `2` for configuration errors (no library, unknown

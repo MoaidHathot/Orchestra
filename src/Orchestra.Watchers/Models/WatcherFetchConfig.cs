@@ -30,6 +30,9 @@ public abstract class WatcherFetchConfigBase
 
 	/// <summary>Free-form object passed verbatim to the fetcher as the stdin <c>config</c> field.</summary>
 	public JsonObject? Config { get; init; }
+
+	/// <summary>Optional inbox-enrolled host connection made available to this library fetcher for one poll.</summary>
+	public string? ManagedMcp { get; init; }
 }
 
 /// <summary>

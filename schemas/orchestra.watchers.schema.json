@@ -125,6 +125,10 @@
         "config": {
           "type": ["object", "null"],
           "description": "Free-form object passed verbatim to the fetcher as the 'config' field of its stdin payload."
+        },
+        "managedMcp": {
+          "type": "string", "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9_.-]{1,128}$",
+          "description": "One named inbox-enrolled MCP connection to use during this fetch. Library watchers only. Admission is requested on first tool call."
         }
       }
     },
@@ -147,7 +151,8 @@
             "env": true,
             "timeoutSeconds": true,
             "includeStdErr": true,
-            "config": true
+            "config": true,
+            "managedMcp": true
           },
           "additionalProperties": false
         }
@@ -180,7 +185,8 @@
             "env": true,
             "timeoutSeconds": true,
             "includeStdErr": true,
-            "config": true
+            "config": true,
+            "managedMcp": true
           },
           "additionalProperties": false,
           "oneOf": [

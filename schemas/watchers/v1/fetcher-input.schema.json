@@ -22,6 +22,17 @@
       "items": { "type": "string" },
       "description": "Orchestration ids currently subscribed to this watcher. Informational; fetchers may ignore it."
     },
+    "managedMcp": {
+      "type": "object",
+      "description": "Optional host-generated binding valid only for this poll. Never log or persist the key.",
+      "required": ["name", "url", "key"],
+      "properties": {
+        "name": { "type": "string" },
+        "url": { "type": "string", "format": "uri" },
+        "key": { "type": "string", "pattern": "^[A-Fa-f0-9]{64}$" }
+      },
+      "additionalProperties": false
+    },
     "config": {
       "type": ["object", "null"],
       "description": "Verbatim copy of the watcher's fetch.config block, or null when it has none."

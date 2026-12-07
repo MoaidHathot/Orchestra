@@ -33,6 +33,15 @@ public sealed class WatcherFetchRequest
 	/// <summary>Compact JSON exactly as written to the fetcher's stdin (nulls are explicit).</summary>
 	public string ToJson() => JsonSerializer.Serialize(this, s_jsonOptions);
 
+	// Keep the short-lived capability out of --print-input, configuration and saved state.
+	internal string ToProcessJson(WatcherMcpChannel? channel)
+	{
+		if (channel is null) return ToJson();
+		var input = JsonSerializer.SerializeToNode(this, s_jsonOptions)!.AsObject();
+		input["managedMcp"] = channel.Binding();
+		return input.ToJsonString();
+	}
+
 	/// <summary>Indented JSON for reports.</summary>
 	public string ToIndentedJson() => JsonSerializer.Serialize(this, new JsonSerializerOptions(s_jsonOptions) { WriteIndented = true });
 
@@ -114,10 +123,10 @@ public interface IWatcherFetcherFactory
 }
 
 /// <summary>Default factory: <see cref="CommandWatcherFetcher"/> for poll-command, <see cref="ScriptWatcherFetcher"/> for poll-script.</summary>
-public sealed class WatcherFetcherFactory : IWatcherFetcherFactory
+public sealed class WatcherFetcherFactory(IWatcherMcpBroker? broker = null) : IWatcherFetcherFactory
 {
-	private readonly CommandWatcherFetcher _command = new();
-	private readonly ScriptWatcherFetcher _script = new();
+	private readonly CommandWatcherFetcher _command = new(broker);
+	private readonly ScriptWatcherFetcher _script = new(broker);
 
 	public IWatcherFetcher Create(WatcherEntry entry)
 	{

@@ -1,11 +1,14 @@
 using System.Text;
 using System.Text.Json;
+using System.Net;
 using Azure.Core;
 using Azure.Identity;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Orchestra.Engine;
 using Orchestra.Host.Mcp;
+using Orchestra.Watchers.Runtime;
+using Orchestra.Watchers.Models;
 using Microsoft.AspNetCore.Builder;
 using ModelContextProtocol.Client;
 using Xunit;
@@ -107,6 +110,100 @@ public class EntraMcpConnectionTests : IDisposable
 		Func<Task> silent = async () => await store.OpenSilent(server).GetTokenAsync(new(server.Auth!.Scopes), default);
 		await silent.Should().ThrowAsync<InvalidOperationException>().WithMessage("*orchestra mcp connect work*");
 		mock.InteractiveStarts.Should().Be(1);
+	}
+
+	[Fact]
+	public async Task WatcherFetch_UsesExplicitSignInThenOneAutoApprovalForBothTools()
+	{
+		var server = Parse(Entry.Replace("\"type\":\"entra\"", "\"type\":\"entra\",\"approvalInbox\":true"));
+		var identity = new RecordingCredential(); var credentials = new EntraMcpCredentials(_directory, _ => identity);
+		using var inbox = new AuthenticationInbox(_directory, credentials, NullLogger<AuthenticationInbox>.Instance, new string('a', 64), TimeSpan.FromSeconds(25));
+		inbox.SetAutoApprove(true, "fixture");
+		await using var upstream = McpProxyToolIsolationTests.BuildTestMcpServer(0, ["ask", "retrieve", "other"]);
+		var calls = 0;
+		upstream.Use(async (http, next) =>
+		{
+			if (http.Request.Headers.ContainsKey("X-Orchestra-Watcher-Key") || !http.Request.Headers.Authorization.ToString().StartsWith("Bearer fake-access-token-", StringComparison.Ordinal))
+			{ http.Response.StatusCode = 403; return; }
+			Interlocked.Increment(ref calls); await next();
+		});
+		await upstream.StartAsync();
+		await using var manager = new LoopbackManager(inbox, credentials, upstream.Urls.Single() + "/mcp");
+		await manager.InitializeAsync([server]);
+		var watcher = new PollScriptWatcher
+		{
+			Name = "assigned-prs", BaseDirectory = _directory, Schedule = new() { IntervalSeconds = 900 },
+			Fetch = new() { ManagedMcp = server.Name, Shell = "pwsh", Script = """
+				$ErrorActionPreference='Stop'; $binding=([Console]::In.ReadToEnd() | ConvertFrom-Json).managedMcp
+				$items=foreach ($tool in 'ask','retrieve') {
+				  $result=Invoke-RestMethod -Uri $binding.url -Method Post -NoProxy -MaximumRedirection 0 -ContentType 'application/json' -Headers @{'X-Orchestra-Watcher-Key'=$binding.key} -Body (@{name=$tool;arguments=@{}} | ConvertTo-Json -Compress)
+				  @{id=$result.content[0].text}
+				}
+				@{protocolVersion='1';items=@($items);cursor='next'} | ConvertTo-Json -Depth 4 -Compress
+				""" },
+		};
+		using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+		var challenge = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		inbox.Notification += alert => { if (alert.State == "AwaitingSignIn") challenge.TrySetResult(); };
+		var run = new WatcherFetcherFactory(manager).Create(watcher).RunAsync(watcher, WatcherFetchRequest.Create(watcher, null, []), deadline.Token);
+		await challenge.Task.WaitAsync(deadline.Token);
+		identity.InteractiveStarts.Should().Be(0); calls.Should().Be(0);
+		var pending = inbox.Snapshot().Pending.Single(); pending.Requester.Workflow.Should().Be("Watcher: assigned-prs");
+		(await inbox.DecideAsync(pending.Id, pending.Group!, "sign-in", deadline.Token)).Should().BeTrue();
+		var result = await run;
+		result.Succeeded.Should().BeTrue(result.FailureReason);
+		result.Output!["items"]!.AsArray().Select(i => i!["id"]!.GetValue<string>()).Should().Equal("Result from ask", "Result from retrieve");
+		result.Output["cursor"]!.GetValue<string>().Should().Be("next");
+		identity.InteractiveStarts.Should().Be(1);
+		var history = inbox.Snapshot().History;
+		history.Where(e => e.Request.State == "Ready").Should().ContainSingle().Which.Request.Decision.Should().Be("AutoApproved");
+		history.Where(e => e.Request.Tool is not null && e.Request.State == "TokenAcquiredSilently").Select(e => e.Request.Tool).Distinct().Should().BeEquivalentTo(["ask", "retrieve"]);
+
+		var countBeforeDeny = calls;
+		inbox.SetAutoApprove(false, "fixture");
+		var approval = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		inbox.Notification += alert => { if (alert.State == "AwaitingApproval") approval.TrySetResult(); };
+		var denied = new ScriptWatcherFetcher(manager).RunAsync(watcher, WatcherFetchRequest.Create(watcher, null, []), deadline.Token);
+		await approval.Task.WaitAsync(deadline.Token); pending = inbox.Snapshot().Pending.Single();
+		await inbox.DecideAsync(pending.Id, pending.Group!, "deny", deadline.Token);
+		(await denied).Succeeded.Should().BeFalse(); calls.Should().Be(countBeforeDeny);
+	}
+
+	[Fact]
+	public async Task WatcherChannel_IsLimitedToOneEnrolledConnectionAndOnePoll()
+	{
+		var server = Parse(Entry.Replace("\"type\":\"entra\"", "\"type\":\"entra\",\"approvalInbox\":true"));
+		var credentials = new EntraMcpCredentials(_directory, _ => throw new InvalidOperationException("must not acquire credentials"));
+		using var inbox = new AuthenticationInbox(_directory, credentials, NullLogger<AuthenticationInbox>.Instance, new string('a', 64), TimeSpan.FromSeconds(20));
+		await using var manager = new McpManager(NullLogger<McpManager>.Instance, inbox: inbox, credentials: credentials);
+		await manager.InitializeAsync([server]);
+		IWatcherMcpBroker broker = manager;
+		PollCommandWatcher EntryFor(string name) => new() { Name = "poll", Schedule = new() { IntervalSeconds = 60 }, Fetch = new() { Command = "unused", ManagedMcp = name } };
+		broker.Invoking(b => b.Open(EntryFor("unknown"), default)).Should().Throw<McpAdmissionException>();
+		using var channel = broker.Open(EntryFor(server.Name), default);
+		var binding = channel.Binding(); var key = binding["key"]!.GetValue<string>();
+		using var client = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false });
+		async Task<HttpStatusCode> Call(string json, string? ticket, bool fromBrowser = false)
+		{
+			using var req = new HttpRequestMessage(HttpMethod.Post, binding["url"]!.GetValue<string>()) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+			if (ticket != null) req.Headers.Add("X-Orchestra-Watcher-Key", ticket);
+			if (fromBrowser) req.Headers.Add("Origin", "https://example.test");
+			using var response = await client.SendAsync(req); return response.StatusCode;
+		}
+		const string ask = """{"name":"ask","arguments":{}}""";
+		(await Call(ask, null)).Should().Be(HttpStatusCode.Forbidden);
+		(await Call(ask, key, fromBrowser: true)).Should().Be(HttpStatusCode.Forbidden);
+		(await Call("""{"name":"ASK"}""", key)).Should().Be(HttpStatusCode.Forbidden);
+		(await Call("""{"name":"ask","server":"sibling"}""", key)).Should().Be(HttpStatusCode.BadRequest);
+		inbox.Snapshot().History.Should().BeEmpty("an invalid call must not start admission");
+		var signIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		inbox.Notification += alert => { if (alert.State == "AwaitingSignIn") signIn.TrySetResult(); };
+		var pending = Call(ask, key);
+		await signIn.Task.WaitAsync(TimeSpan.FromSeconds(5));
+		channel.Dispose();
+		(await pending).Should().BeOneOf(HttpStatusCode.RequestTimeout, HttpStatusCode.Forbidden);
+		(await Call(ask, key)).Should().Be(HttpStatusCode.Forbidden);
+		inbox.Snapshot().Pending.Should().BeEmpty();
 	}
 
 	[Fact]

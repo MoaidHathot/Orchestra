@@ -72,6 +72,28 @@ public class ProcessFetcherTests : IDisposable
 	}
 
 	[Fact]
+	public async Task ManagedMcp_IsHostOnly_AndCapabilityCannotLeakIntoPollOutputOrDiagnostics()
+	{
+		var entry = new PollScriptWatcher { Name = "poll", Schedule = new() { IntervalSeconds = 60 }, Fetch = new() { Shell = "pwsh", ManagedMcp = "mail", Script = """
+			$r=[Console]::In.ReadToEnd() | ConvertFrom-Json; [Console]::Error.Write($r.managedMcp.key); @{items=@();cursor=$r.managedMcp.key} | ConvertTo-Json -Compress
+			""" } };
+		var input = Request(entry);
+		var offline = await new ScriptWatcherFetcher().RunAsync(entry, input, default);
+		offline.FailureReason.Should().Contain("requires a running Orchestra host");
+		var broker = new TestBroker();
+		var tick = await new ScriptWatcherFetcher(broker).RunAsync(entry, input, default);
+		tick.Succeeded.Should().BeTrue(tick.FailureReason);
+		tick.Output!["cursor"]!.GetValue<string>().Should().Be("[redacted]");
+		tick.RawStdErr.Should().Be("[redacted]"); input.ToIndentedJson().Should().NotContain("managedMcp");
+		broker.Released.Should().BeTrue();
+	}
+	private sealed class TestBroker : IWatcherMcpBroker
+	{
+		public bool Released;
+		public WatcherMcpChannel Open(WatcherEntry entry, CancellationToken lifetime) => new("mail", new Uri("http://127.0.0.1:1234/watcher-mcp/call"), Guid.NewGuid().ToString("N"), () => Released = true);
+	}
+
+	[Fact]
 	public async Task Command_ReadsTheRequestFromStdin()
 	{
 		var entry = PwshCommand("$r = [Console]::In.ReadToEnd() | ConvertFrom-Json; [Console]::Out.Write((@{ protocolVersion='1'; items=@(@{ watcher=$r.watcher; folder=$r.config.folder; subs=@($r.subscribers); cursor=$r.cursor }) } | ConvertTo-Json -Depth 5 -Compress))");

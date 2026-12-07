@@ -236,6 +236,7 @@ public static class ServiceCollectionExtensions
 		services.TryAddSingleton<DesktopInboxAlerts>();
 		services.AddHostedService(sp => sp.GetRequiredService<DesktopInboxAlerts>());
 		services.AddSingleton<McpManager>();
+		services.TryAddSingleton<IWatcherMcpBroker>(sp => sp.GetRequiredService<McpManager>());
 
 		// McpServerOptions: a default registration so the launcher can resolve it even when
 		// the consumer hasn't called AddMcpServer. AddMcpServer (if called) registers its own

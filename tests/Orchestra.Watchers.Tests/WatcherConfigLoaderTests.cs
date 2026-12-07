@@ -147,6 +147,18 @@ public class WatcherConfigLoaderTests : IDisposable
 	}
 
 	[Fact]
+	public void ManagedMcp_RequiresANamedHostConnectionAndCannotBeRequestedByAnInlineWorkflow()
+	{
+		var definition = JsonNode.Parse("""{"name":"poll","type":"poll-command","schedule":{"intervalSeconds":5},"fetch":{"command":"fixture","managedMcp":"mail"}}""")!.AsObject();
+		var inline = () => WatcherConfigLoader.ParseInlineDefinition(definition, _tempDir);
+		inline.Should().Throw<WatcherValidationException>().WithMessage("*orchestra.watchers.json*");
+		var library = ValidLibrary.Replace("\"command\": \"dnx\"", "\"command\": \"dnx\", \"managedMcp\": \"mail\"");
+		WatcherConfigLoader.Parse(library).Watchers["pr-comments"].FetchBase.ManagedMcp.Should().Be("mail");
+		var url = () => WatcherConfigLoader.Parse(library.Replace("\"mail\"", "\"https://example.test\""));
+		url.Should().Throw<WatcherValidationException>().WithMessage("*managedMcp*");
+	}
+
+	[Fact]
 	public void ParseInlineDefinition_StripsNameAndSetsBaseDirectory()
 	{
 		var definition = JsonNode.Parse("""{ "name": "local", "type": "poll-script", "schedule": { "intervalSeconds": 5 }, "fetch": { "shell": "pwsh", "script": "exit 0" }, "dedup": { "key": "{{item.id}}" } }""")!.AsObject();

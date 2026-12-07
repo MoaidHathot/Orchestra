@@ -133,6 +133,8 @@ public static class WatcherConfigLoader
 		}
 
 		var entry = DeserializeEntry(withoutName, path);
+		if (entry.FetchBase.ManagedMcp is not null)
+			throw new WatcherValidationException($"{path}.fetch.managedMcp", "managed MCP access must be declared in the host's orchestra.watchers.json, not in an inline trigger.");
 		entry.Name = name;
 		entry.BaseDirectory = baseDirectory;
 		Validate(entry, path);
@@ -208,6 +210,9 @@ public static class WatcherConfigLoader
 		}
 
 		var fetch = entry.FetchBase;
+		if (fetch.ManagedMcp is { } mcp && (mcp.Length is 0 or > 128 || mcp is "." or ".." ||
+			!mcp.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.')))
+			throw new WatcherValidationException($"{path}.fetch.managedMcp", "expected the exact name of an inbox-enrolled host connection.");
 		if (fetch.TimeoutSeconds < 1)
 			throw new WatcherValidationException($"{path}.fetch.timeoutSeconds", "must be a positive integer.");
 

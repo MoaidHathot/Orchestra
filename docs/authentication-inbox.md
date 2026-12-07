@@ -62,6 +62,10 @@ waits for **Sign in** in the inbox. That button opens Microsoft's own sign-in pa
 - **Settings → Connections → Test** uses the running connection's inbox for an enrolled service.
   Its request is labeled **Connection test**. Use **Open authentication inbox** from Settings to
   answer it. Restart Portal before testing changes to an enrolled connection's tools or identity.
+- A [library watcher with `fetch.managedMcp`](host.md#watcher-trigger) appears as **Watcher: _name_**,
+  step **fetch**. **Allow once** covers the connection's configured tools for that poll, as does
+  auto-approve when enabled. The script and its imports are not version-pinned, so no 30-day rule
+  is offered. A watcher that does not call the connection does not request credentials.
 
 ## Decisions and failures
 

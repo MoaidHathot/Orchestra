@@ -13,7 +13,7 @@ namespace Orchestra.Watchers.Runtime;
 /// stays independent of it - the engine's executor is bound to step/run context and this assembly
 /// must not reach into engine internals.
 /// </summary>
-public abstract class ProcessWatcherFetcher : IWatcherFetcher
+public abstract class ProcessWatcherFetcher(IWatcherMcpBroker? broker = null) : IWatcherFetcher
 {
 	/// <summary>Stdout larger than this is a fetch failure; watcher fetchers are not meant to ship blobs.</summary>
 	public const int MaxStdoutBytes = 16 * 1024 * 1024;
@@ -49,6 +49,18 @@ public abstract class ProcessWatcherFetcher : IWatcherFetcher
 		try
 		{
 			ApplyCommonStartInfo(startInfo, entry);
+			var timeout = TimeSpan.FromSeconds(Math.Max(1, fetch.TimeoutSeconds));
+			using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+			timeoutCts.CancelAfter(timeout);
+			var token = timeoutCts.Token;
+			WatcherMcpChannel? channel = null;
+			if (fetch.ManagedMcp is not null)
+			{
+				if (broker is null) return WatcherFetchResult.Failure("managedMcp requires a running Orchestra host; offline watcher tests cannot use it.");
+				try { channel = broker.Open(entry, token); }
+				catch (InvalidOperationException ex) { return WatcherFetchResult.Failure(ex.Message, elapsed: stopwatch.Elapsed); }
+			}
+			using var channelLifetime = channel;
 
 			using var process = new Process { StartInfo = startInfo };
 			try
@@ -61,15 +73,10 @@ public abstract class ProcessWatcherFetcher : IWatcherFetcher
 				return WatcherFetchResult.Failure($"failed to start '{startInfo.FileName}': {ex.Message}", elapsed: stopwatch.Elapsed);
 			}
 
-			var timeout = TimeSpan.FromSeconds(Math.Max(1, fetch.TimeoutSeconds));
-			using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-			timeoutCts.CancelAfter(timeout);
-			var token = timeoutCts.Token;
-
 			var stdoutTask = ReadBoundedAsync(process.StandardOutput, MaxStdoutBytes, token);
 			var stderrTask = ReadBoundedAsync(process.StandardError, MaxStderrBytes, token);
 
-			var stdinFailure = await WriteStdinAsync(process, request.ToJson(), token);
+			var stdinFailure = await WriteStdinAsync(process, request.ToProcessJson(channel), token);
 
 			try
 			{
@@ -86,14 +93,20 @@ public abstract class ProcessWatcherFetcher : IWatcherFetcher
 				return WatcherFetchResult.Failure(
 					$"timed out after {timeout.TotalSeconds:0.#}s.",
 					exitCode: -1,
-					stdout: partialOut.Text,
-					stderr: partialErr.Text,
+					stdout: channel?.Redact(partialOut.Text) ?? partialOut.Text,
+					stderr: channel?.Redact(partialErr.Text) ?? partialErr.Text,
 					timedOut: true,
 					elapsed: stopwatch.Elapsed);
 			}
+			finally { channel?.Dispose(); } // Revoke on process exit, before waiting for inherited output pipes to drain.
 
 			var stdout = await stdoutTask;
 			var stderr = await stderrTask;
+			if (channel is not null)
+			{
+				stdout.Text = channel.Redact(stdout.Text);
+				stderr.Text = channel.Redact(stderr.Text);
+			}
 			stopwatch.Stop();
 
 			if (stdout.Truncated)
@@ -290,7 +303,7 @@ public abstract class ProcessWatcherFetcher : IWatcherFetcher
 /// <summary>
 /// Fetcher for <see cref="PollCommandWatcher"/>: runs <c>fetch.command</c> with <c>fetch.arguments</c>.
 /// </summary>
-public sealed class CommandWatcherFetcher : ProcessWatcherFetcher
+public sealed class CommandWatcherFetcher(IWatcherMcpBroker? broker = null) : ProcessWatcherFetcher(broker)
 {
 	protected override Task<(ProcessStartInfo StartInfo, Action? Cleanup)> BuildStartInfoAsync(WatcherEntry entry, CancellationToken cancellationToken)
 	{
@@ -309,7 +322,7 @@ public sealed class CommandWatcherFetcher : ProcessWatcherFetcher
 /// Fetcher for <see cref="PollScriptWatcher"/>: runs <c>fetch.scriptFile</c> or an inline
 /// <c>fetch.script</c> through <c>fetch.shell</c>.
 /// </summary>
-public sealed class ScriptWatcherFetcher : ProcessWatcherFetcher
+public sealed class ScriptWatcherFetcher(IWatcherMcpBroker? broker = null) : ProcessWatcherFetcher(broker)
 {
 	private static readonly UTF8Encoding s_utf8WithBom = new(encoderShouldEmitUTF8Identifier: true);
 

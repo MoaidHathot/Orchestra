@@ -37,9 +37,7 @@ public partial class McpManager
 				string[] names;
 				if (server is RemoteMcp { Auth.ApprovalInbox: true } reviewed)
 				{
-					if (_inbox is null) throw new McpAdmissionException("The authentication inbox is unavailable on this host.");
-					var admission = await _inbox.AuthorizeAsync(requester, reviewed, ct => DiscoverRequiredAsync(server.Name, ct), lifetime.Token,
-						account => _backendAccounts.GetOrAdd(server.Name, account) == account);
+					var admission = await AuthorizeConnectionAsync(requester, reviewed, lifetime.Token);
 					names = admission.Tools;
 					var ticket = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
 					_leases[ticket] = admission;
@@ -60,6 +58,12 @@ public partial class McpManager
 		}
 		catch { Release(); throw; }
 		void Release() { foreach (var t in tickets.Values) _leases.TryRemove(t, out _); lifetime.Cancel(); lifetime.Dispose(); }
+	}
+	private Task<InboxAccess> AuthorizeConnectionAsync(McpStepRequester requester, RemoteMcp server, CancellationToken token)
+	{
+		if (_inbox is null) throw new McpAdmissionException("The authentication inbox is unavailable on this host.");
+		return _inbox.AuthorizeAsync(requester, server, ct => DiscoverRequiredAsync(server.Name, ct), token,
+			account => _backendAccounts.GetOrAdd(server.Name, account) == account);
 	}
 
 	private async Task<string[]> DiscoverRequiredAsync(string name, CancellationToken token)
@@ -98,6 +102,11 @@ public partial class McpManager
 		var routes = servers.ToDictionary(s => $"/mcp/{s.Name}", s => s.Name, StringComparer.OrdinalIgnoreCase);
 		app.Use(async (http, next) =>
 		{
+			if (http.Request.Path == WatcherCallPath)
+			{
+				await HandleWatcherCallAsync(http);
+				return;
+			}
 			if (!routes.TryGetValue(http.Request.Path.Value ?? "", out var name))
 			{
 				// Preserve SDK REST subroutes on unreviewed connections. Do not mount alternate routes to reviewed credentials.
