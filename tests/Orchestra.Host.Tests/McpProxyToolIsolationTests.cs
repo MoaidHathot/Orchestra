@@ -157,13 +157,12 @@ public class McpProxyToolIsolationTests
 	[InlineData(true)]
 	public async Task AllowedTools_FiltersDiscoveryAndBlocksDirectCalls(bool unified)
 	{
-		var port = GetAvailablePort();
-		await using var backend = BuildTestMcpServer(port, ["ask", "retrieve", "FETCH", "other"]);
+		await using var backend = BuildTestMcpServer(0, ["ask", "retrieve", "FETCH", "other"]);
 		await backend.StartAsync();
 		try
 		{
 			await using var manager = new McpManager(NullLogger<McpManager>.Instance);
-			var server = new RemoteMcp { Name = "work", Type = McpType.Remote, Endpoint = $"http://localhost:{port}/mcp", Headers = [], AllowedTools = ["ask", "retrieve", "fetch"] };
+			var server = new RemoteMcp { Name = "work", Type = McpType.Remote, Endpoint = backend.Urls.Single() + "/mcp", Headers = [], AllowedTools = ["ask", "retrieve", "fetch"] };
 			await manager.InitializeAsync([server]);
 			var url = ((RemoteMcp)manager.Resolve([server])[0]).Endpoint;
 			if (unified) url = url[..url.LastIndexOf('/')];
@@ -217,16 +216,6 @@ public class McpProxyToolIsolationTests
 		return app;
 	}
 
-	private static int GetAvailablePort()
-	{
-		using var listener = new System.Net.Sockets.TcpListener(
-			System.Net.IPAddress.Loopback, 0);
-		listener.Start();
-		var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
-		listener.Stop();
-		return port;
-	}
-
 	// ── Test infrastructure ──────────────────────────────────────────────
 
 	/// <summary>Bypasses real proxy startup for Resolve-only tests.</summary>
@@ -256,19 +245,16 @@ public class McpProxyToolIsolationTests
 
 		public static async Task<ProxyFixture> CreateAsync(string[] toolsA, string[] toolsB)
 		{
-			var portA = GetAvailablePort();
-			var portB = GetAvailablePort();
-
-			var backendA = BuildTestMcpServer(portA, toolsA);
-			var backendB = BuildTestMcpServer(portB, toolsB);
+			var backendA = BuildTestMcpServer(0, toolsA);
+			var backendB = BuildTestMcpServer(0, toolsB);
 
 			await backendA.StartAsync();
 			await backendB.StartAsync();
 
 			var manager = new McpManager(NullLogger<McpManager>.Instance);
 			await manager.InitializeAsync([
-				new RemoteMcp { Name = "server-a", Type = McpType.Remote, Endpoint = $"http://localhost:{portA}/mcp", Headers = [] },
-				new RemoteMcp { Name = "server-b", Type = McpType.Remote, Endpoint = $"http://localhost:{portB}/mcp", Headers = [] },
+				new RemoteMcp { Name = "server-a", Type = McpType.Remote, Endpoint = backendA.Urls.Single() + "/mcp", Headers = [] },
+				new RemoteMcp { Name = "server-b", Type = McpType.Remote, Endpoint = backendB.Urls.Single() + "/mcp", Headers = [] },
 			]);
 
 			return new ProxyFixture(manager, backendA, backendB);

@@ -9,6 +9,7 @@ namespace Orchestra.Host.Mcp;
 public partial class McpManager
 {
 	private const string LeaseHeader = "X-Orchestra-Mcp-Lease";
+	private readonly CancellationTokenSource _admissionsStop = new();
 	private readonly ConcurrentDictionary<string, InboxAccess> _leases = new(StringComparer.Ordinal);
 	private readonly ConcurrentDictionary<string, string> _backendAccounts = new(StringComparer.OrdinalIgnoreCase);
 	private Engine.Mcp Definition(Engine.Mcp requested) => _globalMcpList.FirstOrDefault(g => g.Name.Equals(requested.Name, StringComparison.OrdinalIgnoreCase)) ?? requested;
@@ -29,7 +30,8 @@ public partial class McpManager
 		var counts = new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase);
 		var tools = new List<string>();
 		var tickets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-		var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+		var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, _admissionsStop.Token);
+		var active = lifetime.Token;
 		try
 		{
 			foreach (var server in required)
@@ -37,33 +39,50 @@ public partial class McpManager
 				string[] names;
 				if (server is RemoteMcp { Auth.ApprovalInbox: true } reviewed)
 				{
-					var admission = await AuthorizeConnectionAsync(requester, reviewed, lifetime.Token);
+					var admission = await AuthorizeConnectionAsync(requester, reviewed, active);
 					names = admission.Tools;
 					var ticket = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
 					_leases[ticket] = admission;
 					tickets.Add(server.Name, ticket);
 				}
-				else names = await DiscoverRequiredAsync(server.Name, token);
+				else names = await DiscoverRequiredAsync(server.Name, active);
 				counts.Add(server.Name, names.Length);
 				tools.AddRange(names.Select(n => $"mcp:{server.Name}-{n}"));
 			}
+			// A later approval or sibling discovery may have outlived an earlier grant.
+			foreach (var server in required.OfType<RemoteMcp>().Where(s => s.Auth?.ApprovalInbox == true))
+			{
+				active.ThrowIfCancellationRequested();
+				if (!await _inbox!.IsValidAsync(_leases[tickets[server.Name]], server)) throw new AuthFailure("AdmissionChanged");
+			}
+			active.ThrowIfCancellationRequested();
 			return new McpStepLease(counts, isolated ? [.. tools] : null, route =>
 			{
 				if (!tickets.TryGetValue(route.Name, out var ticket)) return route;
-				if (route is not RemoteMcp remote || !string.Equals(remote.Endpoint, $"{_proxyBaseUrl}/{_leases[ticket].Request.Server}", StringComparison.OrdinalIgnoreCase))
+				if (active.IsCancellationRequested || !_leases.TryGetValue(ticket, out var lease)) throw new AuthFailure("AdmissionChanged");
+				if (route is not RemoteMcp remote || !string.Equals(remote.Endpoint, $"{_proxyBaseUrl}/{lease.Request.Server}", StringComparison.OrdinalIgnoreCase))
 					throw new McpAdmissionException("Cannot bind an admission to a foreign MCP endpoint.");
 				return new RemoteMcp { Name = remote.Name, Type = McpType.Remote, Endpoint = remote.Endpoint,
 					Headers = new(remote.Headers) { [LeaseHeader] = ticket }, Timeout = remote.Timeout };
 			}, Release, () => tickets.Values.Select(t => _leases.GetValueOrDefault(t)?.Failure).FirstOrDefault(f => f is not null));
 		}
 		catch { Release(); throw; }
-		void Release() { foreach (var t in tickets.Values) _leases.TryRemove(t, out _); lifetime.Cancel(); lifetime.Dispose(); }
+		void Release()
+		{
+			foreach (var t in tickets.Values) _leases.TryRemove(t, out _);
+			try { lifetime.Cancel(); }
+			finally { lifetime.Dispose(); }
+		}
 	}
-	private Task<InboxAccess> AuthorizeConnectionAsync(McpStepRequester requester, RemoteMcp server, CancellationToken token)
+	private async Task<InboxAccess> AuthorizeConnectionAsync(McpStepRequester requester, RemoteMcp server, CancellationToken token)
 	{
 		if (_inbox is null) throw new McpAdmissionException("The authentication inbox is unavailable on this host.");
-		return _inbox.AuthorizeAsync(requester, server, ct => DiscoverRequiredAsync(server.Name, ct), token,
+		var access = await _inbox.AuthorizeAsync(requester, server, ct => DiscoverRequiredAsync(server.Name, ct), token,
 			account => _backendAccounts.GetOrAdd(server.Name, account) == account);
+		// Both step and poll own a cancellation source. This also retires a late admission racing disposal.
+		token.Register(static value => ((InboxAccess)value!).Dispose(), access);
+		token.ThrowIfCancellationRequested();
+		return access;
 	}
 
 	private async Task<string[]> DiscoverRequiredAsync(string name, CancellationToken token)
@@ -117,7 +136,7 @@ public partial class McpManager
 			if (reviewed.TryGetValue(name, out var server))
 			{
 				var key = http.Request.Headers[LeaseHeader].ToString();
-				if (_inbox is null || !_leases.TryGetValue(key, out var lease) || lease.Request.Server != name || !_inbox.IsValid(lease, server))
+				if (_inbox is null || !_leases.TryGetValue(key, out var lease) || lease.Request.Server != name || !await _inbox.IsValidAsync(lease, server))
 				{ http.Response.StatusCode = StatusCodes.Status403Forbidden; return; }
 				http.Request.Headers.Remove(LeaseHeader);
 				using var scope = _inbox.Enter(lease);

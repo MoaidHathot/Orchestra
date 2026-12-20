@@ -128,6 +128,20 @@ try {
     @{ assembly = $name; sha256 = $shippedHash.ToLowerInvariant() }
   }
 
+  # A clean tool install must contain the reviewed authentication stack, even on a machine
+  # that has never restored the host's NuGet packages. Keep the existing MCP transport.
+  $sdkVersion = ([xml](Get-Content -Raw (Join-Path $repo 'Directory.Packages.props'))).Project.PropertyGroup.Mofta7Version
+  $manifest = Get-Content -Raw (Join-Path $payload 'Orchestra.Cli.deps.json') | ConvertFrom-Json -AsHashtable
+  $sdk = @('Core', 'Entra', 'Policies', 'Coordination', 'Inbox', 'Sqlite') | ForEach-Object { "Mofta7.$_" }
+  $resolved = @($manifest.libraries.Keys | Where-Object { $_ -like 'Mofta7*' })
+  if ($resolved.Count -ne $sdk.Count) { throw "Unexpected authentication dependencies: $resolved" }
+  foreach ($id in $sdk) {
+    if ("$id/$sdkVersion" -cnotin $resolved) { throw "Missing $id $sdkVersion in the installed tool manifest." }
+    $shipped = (Get-FileHash -LiteralPath (Join-Path $payload "$id.dll")).Hash
+    $built = (Get-FileHash -LiteralPath (Join-Path $repo "src/Orchestra.Cli/bin/Release/net10.0/$id.dll")).Hash
+    if ($shipped -ne $built) { throw "Package contains a different assembly: $id" }
+  }
+
   $portal = Start-Portal $tool 'first-start'
   if ((Invoke-Portal $portal '/api/status').version -ne $reported.Split('+')[0]) { throw 'Installed tool and running host versions differ.' }
   $initial = Invoke-Portal $portal '/api/workspace'
@@ -173,7 +187,7 @@ try {
     if ($VerifyInboxAlerts) { $desktopArgs += '--inbox-alerts' }
     Invoke-Checked 'python' $desktopArgs 'desktop-close' | Out-Null
   }
-  $result = @{ packageVersion = $Version; assemblyVersion = $reported; assemblies = $hashes; freshProfile = $true; demo = $true; bundledAssets = $true; durableWorkflow = $true; settingsRestart = $true; assistantRefresh = $true; history = $true; launcher = $launcher }
+  $result = @{ packageVersion = $Version; assemblyVersion = $reported; assemblies = $hashes; authenticationPackages = $resolved; freshProfile = $true; demo = $true; bundledAssets = $true; durableWorkflow = $true; settingsRestart = $true; assistantRefresh = $true; history = $true; launcher = $launcher }
   if ($VerifyDesktopWindow) { $result.desktopClose = @{ foreground = $true; background = $true; cancel = $true; disconnect = $true; gracefulStop = $true; confirmedForceStop = $true; legacyUpgrade = [bool]$LegacyDesktopTool; actionViewInWebView2 = [bool]($ActionViewDll -and $PlaywrightModule) } }
   if ($VerifyDesktopWindow -and $VerifyInboxAlerts) { $result.windowsInboxAlerts = $true }
   $json = $result | ConvertTo-Json -Depth 8

@@ -1,10 +1,14 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using Azure.Core;
 using Microsoft.Extensions.Logging;
+using Mofta7;
+using Mofta7.Coordination;
+using Mofta7.Inbox;
+using Mofta7.Policies;
 using Orchestra.Engine;
 using Orchestra.Host.Hosting;
+using ReviewerInbox = Mofta7.Inbox.AuthenticationInbox;
 
 namespace Orchestra.Host.Mcp;
 
@@ -20,14 +24,23 @@ internal sealed record InboxAttention(string Instance, InboxRunWait[] Waits, Inb
 	public int PendingCount => Waits.Length;
 }
 public sealed record InboxAlert(string RequestId, string State, string Server, string Workflow, string RunId, string Step);
-internal sealed record InboxAccess(InboxRequest Request, string AccountId, string[] Tools, string ScopeKey, string? GrantId, string Connection, CancellationToken Lifetime)
+
+internal sealed class InboxAccess(AccessLease lease, string connection, CancellationTokenSource lifetime) : IDisposable
 {
+	internal AccessLease Lease { get; } = lease;
+	internal InboxRequest Request { get; } = InboxMapping.Admission(lease);
+	internal string Connection { get; } = connection;
+	internal string? GrantId => Request.GrantRequestId;
+	internal string[] Tools => Request.Tools;
 	private string? _failure;
 	public string? Failure => Volatile.Read(ref _failure);
 	public bool Fail(string state) => Interlocked.CompareExchange(ref _failure, state, null) is null;
+	internal bool Matches(RemoteMcp server) => server.Auth is { ApprovalInbox: true, Type: "entra" } && server.Headers.Count == 0 && server.AllowedTools is { } tools &&
+		Connection == InboxMapping.Connection(server) && Lease.Context.Capabilities.SequenceEqual(tools.Order(StringComparer.Ordinal));
+	public void Dispose() { Lease.Dispose(); lifetime.Dispose(); }
 }
 
-/// <summary>Local operator control plane. No tokens, tool arguments, raw prompts or identity-provider error bodies enter the journal.</summary>
+/// <summary>Local operator authentication, Portal projection, notifications and the host's MCP transport bridge.</summary>
 public sealed partial class AuthenticationInbox : IDisposable
 {
 	public const string VerifierVariable = "ORCHESTRA_AUTH_INBOX_OPERATOR_SHA256";
@@ -37,347 +50,346 @@ public sealed partial class AuthenticationInbox : IDisposable
 	internal LocalInboxSessions Sessions { get; } = new(TimeProvider.System);
 	internal bool HasLocalLauncher { get; set; }
 	private readonly string _root;
-	private AuthenticationJournal? _journal;
-	private AuthenticationJournal Journal { get { lock (_lock) return _journal ??= new(_root); } }
 	private readonly Lock _lock = new();
-	private readonly Dictionary<string, ActionGroup> _groups = [];
-	private readonly Dictionary<string, Waiter> _pending = [];
 	private readonly Dictionary<string, DateTimeOffset> _recentFailures = [];
-	private readonly Dictionary<string, long> _signIns = [];
 	private readonly CancellationTokenSource _stop = new();
 	private int _users;
 	private bool _disposed;
 	private InboxNotice _notice = new(0, "Idle");
+	private readonly Queue<InboxNotice> _notices = [];
 	private readonly TimeSpan _waitLimit;
 	private readonly AsyncLocal<InboxAccess?> _caller = new();
 	private readonly AsyncLocal<string?> _tool = new();
+	private Workspace? _workspace;
+
+	// Acquire the journal only when needed. One reviewer and gate per workspace; one sign-in flight per connection.
+	private sealed class Workspace : INotificationSink, IDisposable
+	{
+		private readonly AuthenticationInbox _host;
+		private readonly ApprovalGate _gate;
+		private readonly Dictionary<string, AccessCoordinator> _coordinators = new(StringComparer.Ordinal);
+		internal AuthenticationJournal Journal { get; }
+		internal ReviewerInbox Inbox { get; }
+
+		internal Workspace(AuthenticationInbox host)
+		{
+			_host = host;
+			Journal = new(host._root);
+			try
+			{
+				Inbox = new(new() { AllowAutoApproval = true }, Journal.Store, Journal, [this]);
+				_gate = new(new()
+				{
+					Scope = InboxMapping.Scope,
+					SelectLifetime = c => c.Revision is null ? RememberPolicy.Disabled : RememberPolicy.For(InboxMapping.RuleLifetime)
+				}, Inbox, Journal.Store);
+			}
+			catch { Journal.Dispose(); throw; }
+		}
+
+		internal AccessCoordinator Coordinator(RemoteMcp server, string connection)
+		{
+			lock (_host._lock)
+			{
+				if (_coordinators.TryGetValue(connection, out var coordinator))
+					return coordinator;
+				var options = new CoordinationOptions
+				{
+					RequestTimeout = _host._waitLimit,
+					InteractionTimeout = TimeSpan.FromMinutes(3),
+					TrackSignInParticipants = true
+				};
+				TokenSource tokens;
+				if (_host._identity is EntraMcpCredentials credentials)
+					tokens = credentials.Tokens(server);
+				else
+				{
+					var provider = new HostIdentity(_host._identity, server);
+					tokens = new(provider);
+					options = options with { VerifyAccount = provider.VerifyAsync };
+				}
+				return _coordinators[connection] = new(tokens, _gate, Inbox, Journal, options);
+			}
+		}
+
+		public bool TryNotify(Mofta7.Inbox.InboxNotice notice)
+		{
+			var pending = Inbox.Pending.FirstOrDefault(p => p.Id == notice.Id);
+			if (pending is null)
+				return false;
+			_host.Notify(InboxMapping.Pending(pending));
+			return true;
+		}
+
+		public void Dispose() { Inbox.Dispose(); Journal.Dispose(); }
+	}
 
 	public AuthenticationInbox(OrchestrationHostOptions options, IInboxIdentity identity, ILogger<AuthenticationInbox> logger)
 		: this(options.DataPath, identity, logger, Environment.GetEnvironmentVariable(VerifierVariable), TimeSpan.FromMinutes(10)) { }
 	internal AuthenticationInbox(string root, IInboxIdentity identity, ILogger<AuthenticationInbox> logger, string? verifier, TimeSpan waitLimit)
 	{
-		_identity = identity; _logger = logger; _waitLimit = waitLimit;
+		_identity = identity;
+		_logger = logger;
+		_waitLimit = waitLimit;
 		_verifier = verifier is { Length: 64 } && verifier.All(char.IsAsciiHexDigit) ? Convert.FromHexString(verifier) : null;
 		_root = root;
 	}
 	internal bool Enabled => HasLocalLauncher || _verifier is not null;
 	internal bool Verify(string key) => _verifier is not null && key.Length is >= 32 and <= 256 &&
 		CryptographicOperations.FixedTimeEquals(_verifier, SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+	internal string? LegacyReviewer(string key) => Verify(key) ? "operator-key:" + Convert.ToHexStringLower(_verifier!)[..12] : null;
 	internal event Action<InboxAlert>? Notification;
 	internal string Instance { get; } = Guid.NewGuid().ToString("N");
 	public InboxNotice LatestNotice { get { lock (_lock) return _notice; } }
-	internal int PendingCount { get { lock (_lock) return _pending.Count; } }
-	// This projection is for the authenticated attention endpoint only. Unlike notices, waits
-	// are not coalesced: two instances of one workflow may need independent decisions.
+	internal int PendingCount { get { lock (_lock) return _workspace?.Inbox.Pending.Count ?? 0; } }
+	private IEnumerable<InboxRequest> WaitingRequests() => _workspace?.Inbox.Pending.Select(InboxMapping.Pending) ?? [];
 	internal InboxAttention Attention(string? instance, long after)
 	{
-		lock (_lock) return new(Instance,
+		lock (_lock)
+			return new(Instance,
 			WaitingRequests().Select(r => new InboxRunWait(r.Requester.RunId, r.Requester.Step, r.Server, r.State)).ToArray(),
 			NoticesSince(instance, after));
 	}
 	internal InboxRequest[] PendingForRun(string runId)
 	{
-		lock (_lock) return WaitingRequests().Where(r => r.Requester.RunId == runId).ToArray();
+		lock (_lock)
+			return WaitingRequests().Where(r => r.Requester.RunId == runId).ToArray();
 	}
-	// Enumerate under _lock. A decision or cancellation can settle a waiter immediately before its finally removes it.
-	private IEnumerable<InboxRequest> WaitingRequests() => _pending.Values
-		.Where(w => !w.Completion.Task.IsCompleted && !w.Token.IsCancellationRequested).Select(w => w.Request);
-	private readonly Queue<InboxNotice> _notices = [];
 	internal InboxNotice[] NoticesSince(string? instance, long after)
 	{
-		lock (_lock) return instance == Instance ? _notices.Where(n => n.Sequence > after).ToArray() : _notices.TakeLast(1).ToArray();
+		lock (_lock)
+			return instance == Instance ? _notices.Where(n => n.Sequence > after).ToArray() : _notices.TakeLast(1).ToArray();
 	}
 	public InboxSnapshot Snapshot(long before = long.MaxValue)
 	{
-		lock (_lock) return new(WaitingRequests().ToList(), Journal.History(before, 50), Journal.Rules()) { AutoApprove = Journal.AutoApproveReviewer is not null };
+		using var operation = BeginOperation(out var workspace);
+		return new(workspace.Inbox.Pending.Select(InboxMapping.Pending).ToArray(), workspace.Journal.History(before, 50),
+			workspace.Journal.Rules())
+		{ AutoApprove = workspace.Inbox.AutoApprove };
 	}
 	internal void SetAutoApprove(bool enabled, string reviewer)
 	{
-		lock (_lock)
-		{
-			if (!Enabled) throw new AuthFailure("OperatorNotConfigured");
-			Journal.SetAutoApprove(enabled, reviewer);
-			if (Journal.AutoApproveReviewer is not { } actor) return;
-			// Each waiting run gets the equivalent of allow-once. Sign-in is always an explicit action.
-			var answer = AutoApproval(actor);
-			foreach (var w in _pending.Values.Where(w => !w.Group.SignIn && !w.Token.IsCancellationRequested))
-				if (w.Completion.TrySetResult(answer))
-					_groups.Remove(w.Group.Key); // A switch back to manual should notify even before these waiters unwind.
-		}
+		if (!Enabled)
+			throw new AuthFailure("OperatorNotConfigured");
+		using var operation = BeginOperation(out var workspace);
+		workspace.Inbox.SetAutoApproveAsync(enabled, reviewer).AsTask().GetAwaiter().GetResult();
 	}
-	internal string? LegacyReviewer(string key) => Verify(key) ? "operator-key:" + Convert.ToHexStringLower(_verifier!)[..12] : null;
-	public bool Revoke(string id, string reviewer = "local-operator") { lock (_lock) return Enabled && Journal.Revoke(id, reviewer); }
-
-	private sealed class ActionGroup(string key, RemoteMcp server, bool signIn)
+	public bool Revoke(string id, string reviewer = "local-operator")
 	{
-		public readonly string Id = Guid.NewGuid().ToString("N");
-		public readonly string Key = key;
-		public readonly RemoteMcp Server = server;
-		public readonly bool SignIn = signIn;
-		public CancellationTokenSource? Interaction;
+		if (!Enabled)
+			return false;
+		using var operation = BeginOperation(out var workspace);
+		return workspace.Journal.Revoke(id, reviewer);
 	}
-	private sealed class Waiter(InboxRequest request, ActionGroup group, CancellationToken token)
-	{
-		public InboxRequest Request = request;
-		public readonly ActionGroup Group = group;
-		public readonly CancellationToken Token = token;
-		public readonly TaskCompletionSource<Answer> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-	}
-	private sealed record Answer(string Decision, string? GrantId = null, string? Reviewer = null);
-	private static Answer AutoApproval(string reviewer) => new("AutoApproved", Reviewer: reviewer);
-	private static string Fingerprint(params object?[] fields) => Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(fields)));
 
 	internal async Task<InboxAccess> AuthorizeAsync(McpStepRequester requester, RemoteMcp server, Func<CancellationToken, Task<string[]>> discover,
 		CancellationToken token, Func<string, bool>? pinAccount = null)
 	{
-		using var operation = BeginOperation();
-		var auth = server.Auth!;
-		var scopes = auth.Scopes.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-		var tools = server.AllowedTools!.Order(StringComparer.Ordinal).ToArray();
-		var connection = Fingerprint(server.Name, server.Endpoint, auth.TenantId, auth.ClientId, auth.RedirectUri, scopes);
-		var validPurpose = requester.Purpose.Length is > 0 and <= 256 && !requester.Purpose.Any(char.IsControl) && !requester.Purpose.Contains("{{", StringComparison.Ordinal);
-		var entry = new InboxRequest(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow, validPurpose ? requester : requester with { Purpose = "[invalid purpose]" }, server.Name, server.Endpoint, auth.TenantId, auth.ClientId, scopes, tools);
-		Journal.Append(entry);
-		using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token, _stop.Token);
-		deadline.CancelAfter(_waitLimit);
+		using var operation = BeginOperation(out var workspace);
+		EntraMcpAuth.ValidateManagedConnection(server);
+		var connection = InboxMapping.Connection(server);
+		var validPurpose = !string.IsNullOrWhiteSpace(requester.Purpose) && requester.Purpose.Length <= 256 &&
+			!requester.Purpose.Any(char.IsControl) && !requester.Purpose.Contains("{{", StringComparison.Ordinal);
+		if (!Enabled || !validPurpose)
+		{
+			var failure = !Enabled ? new AuthFailure("OperatorNotConfigured", instruction: "Use a local Orchestra Portal to review managed MCP access.") : new AuthFailure("InvalidPurpose");
+			var row = new InboxRequest(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow, validPurpose ? requester : requester with { Purpose = "[invalid purpose]" },
+				server.Name, server.Endpoint, server.Auth!.TenantId, server.Auth.ClientId, server.Auth.Scopes, server.AllowedTools!, failure.State);
+			workspace.Journal.Append(row);
+			NotifyFailure(connection, row);
+			throw failure;
+		}
+
+		var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, _stop.Token);
+		InboxAccess? access = null;
 		try
 		{
-			if (!Enabled) throw new AuthFailure("OperatorNotConfigured", instruction: "Use a local Orchestra Portal to review managed MCP access.");
-			if (!validPurpose)
-				throw new AuthFailure("InvalidPurpose");
-			// Reading account metadata is local. For a new rule, do not request even a silent access token before approval.
-			var account = _identity.SelectedAccount(server);
-			long generation;
-			lock (_lock) generation = _signIns.GetValueOrDefault(connection);
-			var signedIn = account is null;
-			if (account is null)
-			{
-				await WaitAsync(entry, server, connection, true, deadline.Token, generation);
-				account = _identity.SelectedAccount(server) ?? throw new AuthFailure("SignInRequired");
-			}
-			var scope = Fingerprint(connection, tools, account.Id, requester.SourcePath, requester.Workflow, requester.Version, requester.DefinitionHash, requester.Step, requester.Purpose);
-			entry = entry with { Account = account.Display };
-			var decision = await WaitAsync(entry, server, scope, false, deadline.Token);
-			entry = entry with { State = "Discovering", Decision = decision.Decision, GrantRequestId = decision.GrantId,
-				ReviewedBy = decision.Reviewer };
-			Journal.Append(entry);
-			deadline.Token.ThrowIfCancellationRequested();
-			InboxAccount checkedAccount;
-			try { checkedAccount = await _identity.CheckSilentAsync(server, deadline.Token); }
-			catch (Exception ex) when (!signedIn && AuthFailure.IsIdentityFailure(ex) && AuthFailure.From(ex).State == "SignInRequired")
-			{
-				await WaitAsync(entry, server, connection, true, deadline.Token, generation);
-				checkedAccount = await _identity.CheckSilentAsync(server, deadline.Token);
-			}
-			if (checkedAccount.Id != account.Id) throw new AuthFailure("AccountChanged");
-			if (pinAccount?.Invoke(account.Id) == false) throw new AuthFailure("AccountChanged", instruction: "Restart the host to establish a new upstream MCP session after switching accounts.");
-			var access = new InboxAccess(entry, account.Id, tools, scope, decision.GrantId, connection, token);
-			using var ambient = Enter(access);
-			var actual = await discover(deadline.Token);
-			if (tools.Except(actual, StringComparer.Ordinal).Any()) throw new AuthFailure("DiscoveryFailed");
-			if (!IsValid(access, server)) throw new AuthFailure("AdmissionChanged");
-			Journal.Append(entry with { State = "Ready" });
-			return access;
+			var coordinator = workspace.Coordinator(server, connection);
+			await workspace.Journal.ObserveAsync(() => coordinator.AuthorizeAsync(InboxMapping.Access(requester, server),
+				async (lease, ct) =>
+				{
+					if (pinAccount?.Invoke(lease.Context.Account!.Id) == false)
+						throw new AuthFailure("AccountChanged", instruction: "Restart the host to establish a new upstream MCP session after switching accounts.");
+					access = new(lease, connection, lifetime);
+					using var ambient = Enter(access);
+					var actual = await discover(ct).ConfigureAwait(false);
+					if (access.Tools.Except(actual, StringComparer.Ordinal).Any())
+						throw new AuthFailure("DiscoveryFailed");
+					if (access.Failure is { } failure)
+						throw new AuthFailure(failure);
+					if (!access.Matches(server))
+						throw new AuthFailure("AdmissionChanged");
+				}, lifetime.Token), row => NotifyFailure(connection, row)).ConfigureAwait(false);
+			return access!;
 		}
-		catch (Exception ex)
+		catch
 		{
-			var failure = ex switch
-			{
-				OperationCanceledException => new AuthFailure(token.IsCancellationRequested || _stop.IsCancellationRequested ? "Cancelled" : "Expired"),
-				_ when AuthFailure.IsIdentityFailure(ex) => AuthFailure.From(ex),
-				McpAdmissionException => new AuthFailure("DiscoveryFailed"),
-				_ => new AuthFailure("ConnectionFailed"),
-			};
-			Journal.Append(entry with { State = failure.State, Code = failure.Code, CorrelationId = failure.Correlation,
-				Decision = failure.State == "Denied" ? "OperatorDenied" : entry.Decision });
-			if (failure.State != "Cancelled") NotifyFailure(connection, entry, failure.State);
+			lifetime.Dispose();
 			token.ThrowIfCancellationRequested();
-			throw failure;
+			throw;
 		}
 	}
 
-	internal bool IsValid(InboxAccess access, RemoteMcp server)
+	internal bool IsValid(InboxAccess access, RemoteMcp server) => IsValidAsync(access, server).AsTask().GetAwaiter().GetResult();
+
+	internal async ValueTask<bool> IsValidAsync(InboxAccess access, RemoteMcp server)
 	{
-		if (access.Lifetime.IsCancellationRequested || access.Failure is not null) return false;
-		if (_identity.SelectedAccount(server)?.Id == access.AccountId &&
-			(access.GrantId is null || Journal.ActiveGrant(access.ScopeKey) == access.GrantId)) return true;
+		if (access.Lease.Lifetime.IsCancellationRequested || access.Failure is not null)
+			return false;
+		using var operation = BeginOperation(out _);
+		try
+		{
+			if (access.Matches(server))
+			{
+				await access.Lease.EnsureActiveAsync().ConfigureAwait(false);
+				return true;
+			}
+		}
+		catch (OperationCanceledException) { return false; }
+		catch (Mofta7Exception) { }
 		if (access.Fail("AdmissionChanged"))
 		{
-			Journal.Append(access.Request with { State = "AdmissionChanged" });
-			NotifyFailure(access.Connection, access.Request, "AdmissionChanged");
+			await access.Lease.ReportAsync(Guid.NewGuid(), AccessStage.Failed, error: AuthError.Revoked).ConfigureAwait(false);
+			NotifyFailure(access.Connection, access.Request with { State = "AdmissionChanged" });
 		}
 		return false;
 	}
+
 	internal IDisposable Enter(InboxAccess access)
 	{
-		var previous = _caller.Value; _caller.Value = access;
-		return new Scope(() => _caller.Value = previous);
+		var previous = _caller.Value;
+		_caller.Value = access;
+		var tool = _tool.Value;
+		_tool.Value = null;
+		return new Scope(() => { _caller.Value = previous; _tool.Value = tool; });
 	}
 	internal IDisposable? EnterTool(string? name)
 	{
-		if (name is null || _caller.Value?.Tools.Contains(name, StringComparer.Ordinal) != true) return null;
-		var previous = _tool.Value; _tool.Value = name; return new Scope(() => _tool.Value = previous);
+		if (name is null || _caller.Value is not { } access)
+			return null;
+		if (!access.Lease.Context.Capabilities.Contains(name, StringComparer.Ordinal))
+			throw new AuthFailure("CapabilityDenied");
+		var previous = _tool.Value;
+		_tool.Value = name;
+		return new Scope(() => _tool.Value = previous);
 	}
 	private sealed class Scope(Action leave) : IDisposable { public void Dispose() => leave(); }
 
 	internal async Task<AccessToken> BackendTokenAsync(RemoteMcp server, Func<string, CancellationToken, Task<AccessToken>> acquire, CancellationToken token)
 	{
-		using var operation = BeginOperation();
-		var access = _caller.Value;
-		if (access is null || access.Request.Server != server.Name) throw new AuthFailure("MissingAdmission");
-		var entry = access.Request with { Id = Guid.NewGuid().ToString("N"), Created = DateTimeOffset.UtcNow, State = "TokenRequested", Tool = _tool.Value };
-		Journal.Append(entry);
-		using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token, access.Lifetime, _stop.Token);
-		deadline.CancelAfter(_waitLimit);
-		try
+		using var operation = BeginOperation(out var workspace);
+		if (_caller.Value is not { } access || !access.Matches(server))
+			throw new AuthFailure("MissingAdmission");
+		if (access.Failure is not null || access.Lease.Lifetime.IsCancellationRequested)
+			throw new AuthFailure("AdmissionChanged");
+		// Only this silent credential callback may run twice. Sending the MCP request stays in the proxy.
+		async ValueTask<BearerToken> Acquire(string expected, CancellationToken ct)
 		{
-			if (!IsValid(access, server)) throw new AuthFailure("AdmissionChanged");
-			long generation;
-			lock (_lock) generation = _signIns.GetValueOrDefault(access.Connection);
-			AccessToken result;
-			try { result = await acquire(access.AccountId, deadline.Token).ConfigureAwait(false); }
-			catch (Exception ex) when (AuthFailure.IsIdentityFailure(ex) && AuthFailure.From(ex).State == "SignInRequired")
+			try
 			{
-				// Acquire before the outbound request: retry only token acquisition, never replay a tool call.
-				await WaitAsync(entry, server, access.Connection, true, deadline.Token, generation);
-				if (!IsValid(access, server)) throw new AuthFailure("AdmissionChanged");
-				result = await acquire(access.AccountId, deadline.Token).ConfigureAwait(false);
+				var credential = await acquire(expected, ct).ConfigureAwait(false);
+				return new(credential.Token, credential.ExpiresOn, expected);
 			}
-			deadline.Token.ThrowIfCancellationRequested();
-			if (!IsValid(access, server)) throw new AuthFailure("AdmissionChanged");
-			Journal.Append(entry with { State = "TokenAcquiredSilently" });
-			return result;
+			catch (Exception ex) when (ex is not Mofta7Exception && AuthFailure.RequiresInteraction(ex)) { throw new Mofta7Exception(AuthError.InteractionRequired); }
 		}
-		catch (Exception ex)
+		var result = await workspace.Journal.ObserveAsync(() => access.Lease.AcquireCredentialAsync(_tool.Value, Acquire, token).AsTask(), row =>
 		{
-			var failure = ex is OperationCanceledException ? new AuthFailure(token.IsCancellationRequested || access.Lifetime.IsCancellationRequested || _stop.IsCancellationRequested ? "Cancelled" : "Expired") : AuthFailure.From(ex);
-			if (failure.State != "Cancelled") access.Fail(failure.State);
-			Journal.Append(entry with { State = failure.State, Code = failure.Code, CorrelationId = failure.Correlation });
-			if (failure.State != "Cancelled") NotifyFailure(access.Connection, entry, failure.State);
-			token.ThrowIfCancellationRequested();
-			throw failure;
-		}
+			access.Fail(row.State);
+			NotifyFailure(access.Connection, row);
+		}).ConfigureAwait(false);
+		if (access.Failure is not null || !access.Matches(server))
+			throw new AuthFailure("AdmissionChanged");
+		return new(result.Reveal(), result.ExpiresOn);
 	}
 
-	private async Task<Answer> WaitAsync(InboxRequest entry, RemoteMcp server, string key, bool signIn, CancellationToken token, long generation = 0)
-	{
-		Waiter w; bool created;
-		lock (_lock)
-		{
-			token.ThrowIfCancellationRequested();
-			if (signIn && _signIns.GetValueOrDefault(key) != generation) return new("OperatorSignedIn");
-			if (!signIn)
-			{
-				if (entry.Requester.DefinitionHash is not null && Journal.ActiveGrant(key) is { } grant) return new("SavedRule", grant);
-				if (Journal.AutoApproveReviewer is { } reviewer) return AutoApproval(reviewer);
-			}
-			created = !_groups.TryGetValue(key, out var group);
-			if (created) _groups.Add(key, group = new ActionGroup(key, server, signIn));
-			w = new(entry with { State = signIn ? group!.Interaction is null ? "AwaitingSignIn" : "SigningIn" : "AwaitingApproval", Group = group!.Id }, group, token);
-			Journal.Append(w.Request);
-			_pending.Add(entry.Id, w);
-		}
-		if (created) Notify(w.Request, w.Request.State);
-		try { return await w.Completion.Task.WaitAsync(token); }
-		finally
-		{
-			lock (_lock)
-			{
-				_pending.Remove(entry.Id);
-				if (!_pending.Values.Any(other => other.Group == w.Group))
-				{
-					if (_groups.GetValueOrDefault(key) == w.Group) _groups.Remove(key);
-					w.Group.Interaction?.Cancel();
-				}
-			}
-		}
-	}
-
-	/// <summary>Both identifiers are required: a stale sign-in or approval button must never answer a subsequent challenge.</summary>
+	/// <summary>The Portal supplies both the original request and current challenge group. Never answer a later wait.</summary>
 	public async Task<bool> DecideAsync(string id, string groupId, string decision, CancellationToken token, string reviewer = "local-operator")
 	{
-		using var operation = BeginOperation();
-		ActionGroup group; CancellationTokenSource interaction;
-		lock (_lock)
+		if (!Enabled || token.IsCancellationRequested)
+			return false;
+		using var operation = BeginOperation(out var workspace);
+		var item = workspace.Inbox.Pending.FirstOrDefault(p => p.Context.RequestId.ToString("N") == id && p.GroupId.ToString("N") == groupId);
+		InboxDecision? answer = decision switch
 		{
-			if (!_pending.TryGetValue(id, out var w) || w.Group.Id != groupId || w.Token.IsCancellationRequested || w.Completion.Task.IsCompleted) return false;
-			group = w.Group;
-			if (group.Interaction is not null) return false;
-			if (decision == "deny")
-			{
-				Journal.Append(w.Request with { State = "Denied", Decision = "OperatorDenied", ReviewedBy = reviewer });
-				w.Completion.TrySetException(new AuthFailure("Denied")); return true;
-			}
-			if (!group.SignIn)
-			{
-				if (decision is not ("allow-once" or "remember") || (decision == "remember" && w.Request.Requester.DefinitionHash is null)) return false;
-				var outcome = decision == "remember" ? "OperatorRemembered" : "OperatorAllowedOnce";
-				Journal.Append(w.Request with { State = "Discovering", Decision = outcome, ReviewedBy = reviewer }, decision == "remember" ? group.Key : null);
-				w.Completion.TrySetResult(new(outcome, decision == "remember" ? id : null, reviewer));
-				if (decision == "remember") foreach (var other in _pending.Values.Where(o => o.Group == group && !o.Token.IsCancellationRequested)) other.Completion.TrySetResult(new("SavedRule", id));
-				return true;
-			}
-			if (decision != "sign-in") return false;
-			interaction = CancellationTokenSource.CreateLinkedTokenSource(token, _stop.Token);
-			interaction.CancelAfter(TimeSpan.FromMinutes(3)); group.Interaction = interaction;
-			foreach (var waiter in _pending.Values.Where(o => o.Group == group && !o.Token.IsCancellationRequested && !o.Completion.Task.IsCompleted))
-				Journal.Append(waiter.Request = waiter.Request with { State = "SigningIn", Decision = "OperatorStartedSignIn", ReviewedBy = reviewer });
-		}
-		AuthFailure? error = null;
-		try { await _identity.ConnectAsync(group.Server, interaction.Token); }
-		catch (Exception ex) { error = ex is OperationCanceledException ? new("SignInCancelled") : AuthFailure.From(ex); }
-		finally
+			"sign-in" => InboxDecision.SignIn,
+			"allow-once" => InboxDecision.AllowOnce,
+			"remember" => InboxDecision.Remember,
+			"deny" => InboxDecision.Deny,
+			_ => null
+		};
+		if (item is null || answer is null || !workspace.Inbox.TryDecide(item.Id, answer.Value, reviewer, token, out var completion))
+			return false;
+		if (completion is not null)
 		{
-			lock (_lock)
+			// The click follows provider completion. The individual callers audit and surface any provider failure.
+			try
 			{
-				if (_groups.GetValueOrDefault(group.Key) == group) _groups.Remove(group.Key);
-				if (error is null) _signIns[group.Key] = _signIns.GetValueOrDefault(group.Key) + 1;
-				foreach (var w in _pending.Values.Where(o => o.Group == group))
-				{
-					if (error is null) w.Completion.TrySetResult(new("OperatorSignedIn"));
-					else w.Completion.TrySetException(error);
-				}
-				group.Interaction = null; interaction.Dispose();
+				await completion.ConfigureAwait(false);
 			}
+			catch (Exception) when (completion.IsFaulted || completion.IsCanceled) { }
 		}
 		return true;
 	}
-	private void NotifyFailure(string connection, InboxRequest entry, string state)
+
+	private void NotifyFailure(string connection, InboxRequest entry)
 	{
 		lock (_lock)
 		{
 			var now = DateTimeOffset.UtcNow;
-			foreach (var pair in _recentFailures.Where(p => p.Value <= now).ToArray()) _recentFailures.Remove(pair.Key);
-			if (!_recentFailures.TryAdd(connection + ":" + state, now.AddMinutes(2))) return;
+			foreach (var pair in _recentFailures.Where(p => p.Value <= now).ToArray())
+				_recentFailures.Remove(pair.Key);
+			if (!_recentFailures.TryAdd(connection + ":" + entry.State, now.AddMinutes(2)))
+				return;
 		}
-		Notify(entry, state);
+		Notify(entry);
 	}
-	private void Notify(InboxRequest entry, string state)
+	private void Notify(InboxRequest entry)
 	{
 		lock (_lock)
 		{
-			_notice = new(_notice.Sequence + 1, state);
+			_notice = new(_notice.Sequence + 1, entry.State);
 			_notices.Enqueue(_notice);
-			if (_notices.Count > 128) _notices.Dequeue();
+			if (_notices.Count > 128)
+				_notices.Dequeue();
 		}
-		LogAttention(_logger, state, entry.Id, entry.Server, entry.Requester.Workflow, entry.Requester.RunId, entry.Requester.Step);
-		Notification?.Invoke(new(entry.Id, state, entry.Server, entry.Requester.Workflow, entry.Requester.RunId, entry.Requester.Step));
+		LogAttention(_logger, entry.State, entry.Id, entry.Server, entry.Requester.Workflow, entry.Requester.RunId, entry.Requester.Step);
+		Notification?.Invoke(new(entry.Id, entry.State, entry.Server, entry.Requester.Workflow, entry.Requester.RunId, entry.Requester.Step));
 	}
 	[LoggerMessage(6900, LogLevel.Warning, "Authentication inbox: {State} for {RequestId}, MCP {Server}, workflow {Workflow}, run {RunId}, step {Step}")]
 	private static partial void LogAttention(ILogger logger, string state, string requestId, string server, string workflow, string runId, string step);
-	private IDisposable BeginOperation()
+	private IDisposable BeginOperation(out Workspace workspace)
 	{
-		lock (_lock) { ObjectDisposedException.ThrowIf(_disposed, this); _users++; }
-		return new Scope(() => { lock (_lock) { if (--_users == 0 && _disposed) CloseJournal(); } });
+		lock (_lock)
+		{
+			ObjectDisposedException.ThrowIf(_disposed, this);
+			workspace = _workspace ??= new(this);
+			_users++;
+		}
+		return new Scope(EndOperation);
 	}
-	private void CloseJournal() { _journal?.Dispose(); }
+	private void EndOperation()
+	{
+		lock (_lock)
+		{
+			if (--_users != 0 || !_disposed)
+				return;
+		}
+		_workspace?.Dispose();
+		_stop.Dispose();
+	}
 	public void Dispose()
 	{
 		lock (_lock)
 		{
-			if (_disposed) return;
-			_disposed = true; _stop.Cancel();
-			if (_users == 0) CloseJournal();
+			if (_disposed)
+				return;
+			_disposed = true;
+			_users++;
 		}
+		try
+		{
+			_stop.Cancel();
+		}
+		finally { EndOperation(); }
 	}
 }

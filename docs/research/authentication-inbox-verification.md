@@ -1,5 +1,21 @@
 # Managed MCP authentication: evidence and implementation checkpoints
 
+## Mofta7 integration (0.20.0)
+
+The host references the published Core, Entra, Policies, Coordination, Inbox and Sqlite packages.
+Orchestra keeps operator authentication, workflow-specific scope mapping, notifications, tool
+discovery and the shared `McpProxy.Sdk` transport. This avoids moving the proxy's MCP 1.3.0
+protocol dependencies to the version used by the optional `Mofta7.Mcp` client.
+
+- `AuthenticationUpgradeTests` seeds the old schema, account record and independently calculated
+  cache name and rule fingerprint. It checks preservation of sequence numbers and expiry, migration
+  rollback, revocation before and after adoption, exact binding, and a revoked discovery attempt.
+- `AuthenticationInboxTests` exercises grouped sign-in, cancellation, approvals, failure diagnostics,
+  webhook redaction and desktop delivery. `EntraMcpConnectionTests` uses a real loopback MCP server,
+  SDK credential fixtures and a watcher child process. `AuthenticationInboxUiTests` drives the Portal.
+- Tests use synthetic accounts and credentials. A successful run does not certify a tenant's
+  permissions, MFA, or Conditional Access requirements.
+
 ## Inbox presentation and desktop delivery (0.19.1)
 
 The 0.19.0 checkbox was transient React state: reloading disabled delivery even with browser permission granted. Closing the window also removed the only local notification poller. Windows desktop alerts now subscribe to the host's coalesced inbox events and persist opt-in beside the journal. Activating an alert uses a fixed per-profile command with no URI arguments and only opens a connected inbox for an already-running host.
@@ -48,7 +64,7 @@ The Windows fixture found that a first-time unpackaged sender can return `ERROR_
    `retrieve`. No real interactive sign-in, MFA, or policy approval was automated.
 
 ```powershell
-dotnet test tests/Orchestra.Host.Tests --filter 'FullyQualifiedName~AuthenticationInboxTests|FullyQualifiedName~EntraMcpConnectionTests'
+dotnet test tests/Orchestra.Host.Tests --filter 'FullyQualifiedName~AuthenticationInboxTests|FullyQualifiedName~AuthenticationUpgradeTests|FullyQualifiedName~EntraMcpConnectionTests|FullyQualifiedName~LocalInboxSessionTests'
 dotnet test tests/Orchestra.Portal.E2E --filter 'FullyQualifiedName~AuthenticationInboxUiTests'
 # Requires a signed-in Copilot account, Node, and an available chat model:
 dotnet test tests/Orchestra.Copilot.Tests --filter 'FullyQualifiedName~AdmissionAllowlist_OffersOnlyTheDeclaredMcpToolToTheRealModel'

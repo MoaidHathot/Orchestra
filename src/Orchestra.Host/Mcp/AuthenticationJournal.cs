@@ -1,5 +1,6 @@
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
+using Mofta7.Coordination;
+using Mofta7.Sqlite;
 using Orchestra.Engine;
 
 namespace Orchestra.Host.Mcp;
@@ -11,128 +12,141 @@ public sealed record InboxRequest(string Id, DateTimeOffset Created, McpStepRequ
 public sealed record InboxRule(string Id, DateTimeOffset Expires, InboxRequest Scope);
 public sealed record InboxAudit(long Sequence, DateTimeOffset At, InboxRequest Request);
 
-/// <summary>Append-only request transitions and revocable rules. One live coordinator owns a journal;
-/// never replay an approval response or resume an interrupted browser flow after restart.</summary>
-internal sealed class AuthenticationJournal : IDisposable
+/// <summary>Adapts the workspace's existing journal and Portal projections to Mofta7's single-owner store.</summary>
+internal sealed class AuthenticationJournal : IAuditSink, IDisposable
 {
-	private readonly FileStream _owner;
-	private readonly SqliteConnection _db;
-	private readonly Lock _lock = new();
-	private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-	// The inbox serializes approval decisions and mode changes. Null is manual review.
-	internal string? AutoApproveReviewer { get; private set; }
+	internal SqliteJournal Store { get; }
+
 	public AuthenticationJournal(string root)
 	{
-		var path = Path.Combine(root, "authentication-inbox");
-		var dir = OperatingSystem.IsWindows() ? Directory.CreateDirectory(path) : Directory.CreateDirectory(path,
-			UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-		try { _owner = new FileStream(Path.Combine(dir.FullName, "owner.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-		catch (IOException) { throw new McpAdmissionException("Cannot acquire the authentication journal lock. Use the running host or a separate dataPath."); }
-		_db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(dir.FullName, "audit.db"), Pooling = false }.ToString());
 		try
 		{
-			_db.Open();
-			using var create = Command("""
-				PRAGMA journal_mode=WAL;
-				CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, id TEXT NOT NULL, at TEXT NOT NULL, data TEXT NOT NULL);
-				CREATE INDEX IF NOT EXISTS events_by_request ON events(id,seq);
-				CREATE TABLE IF NOT EXISTS rules(id TEXT PRIMARY KEY, request TEXT NOT NULL, expires TEXT NOT NULL);
-				CREATE TABLE IF NOT EXISTS approval_mode(seq INTEGER PRIMARY KEY, at TEXT NOT NULL, enabled INTEGER NOT NULL, reviewer TEXT NOT NULL);
-				""");
-			create.ExecuteNonQuery();
-			using (var mode = Command("SELECT CASE WHEN enabled=1 THEN reviewer END FROM approval_mode ORDER BY seq DESC LIMIT 1"))
-				AutoApproveReviewer = mode.ExecuteScalar() as string;
-			var unfinished = new List<InboxRequest>();
-			using (var query = Command("""
-				SELECT data FROM events JOIN (SELECT max(seq) AS seq FROM events GROUP BY id) USING(seq)
-				WHERE json_extract(data,'$.state') IN ('Checking','AwaitingApproval','AwaitingSignIn','SigningIn','Discovering','TokenRequested')
-				"""))
-			using (var reader = query.ExecuteReader())
-				while (reader.Read()) unfinished.Add(JsonSerializer.Deserialize<InboxRequest>(reader.GetString(0), Json)!);
-			foreach (var entry in unfinished) Append(entry with { State = "Interrupted", Group = null });
-		}
-		catch { _db.Dispose(); _owner.Dispose(); throw; }
-	}
-
-	private SqliteCommand Command(string sql, params (string Key, object Value)[] values)
-	{
-		var cmd = _db.CreateCommand(); cmd.CommandText = sql;
-		foreach (var (key, value) in values) cmd.Parameters.AddWithValue(key, value);
-		return cmd;
-	}
-
-	internal void SetAutoApprove(bool enabled, string reviewer)
-	{
-		lock (_lock)
-		{
-			if (enabled == (AutoApproveReviewer is not null)) return;
-			using var cmd = Command("INSERT INTO approval_mode(at,enabled,reviewer) VALUES($at,$enabled,$reviewer)",
-				("$at", DateTimeOffset.UtcNow.ToString("O")), ("$enabled", enabled), ("$reviewer", reviewer));
-			cmd.ExecuteNonQuery();
-			AutoApproveReviewer = enabled ? reviewer : null;
-		}
-	}
-
-	public void Append(InboxRequest entry, string? rememberScope = null)
-	{
-		lock (_lock)
-		{
-			using var tx = _db.BeginTransaction();
-			using var cmd = Command("INSERT INTO events(id,at,data) VALUES($id,$at,$data)", ("$id", entry.Id),
-				("$at", DateTimeOffset.UtcNow.ToString("O")), ("$data", JsonSerializer.Serialize(entry, Json)));
-			cmd.Transaction = tx; cmd.ExecuteNonQuery();
-			if (rememberScope is not null)
+			Store = new(Path.Combine(root, "authentication-inbox"), "audit.db", TimeProvider.System)
 			{
-				using var rule = Command("INSERT OR REPLACE INTO rules VALUES($id,$request,$expires)", ("$id", rememberScope),
-					("$request", entry.Id), ("$expires", DateTimeOffset.UtcNow.AddDays(30).ToString("O")));
-				rule.Transaction = tx; rule.ExecuteNonQuery();
-			}
-			tx.Commit();
+				ImportedScope = challenge => challenge.Context.Revision is null ? null : InboxMapping.Scope(challenge.Context)
+			};
+		}
+		catch (IOException) { throw new McpAdmissionException("Cannot acquire the authentication journal lock. Use the running host or a separate dataPath."); }
+		try
+		{
+			Store.ImportOnce("orchestra:0.19", Import);
+		}
+		catch
+		{
+			Store.Dispose();
+			throw;
 		}
 	}
 
-	public string? ActiveGrant(string key)
+	private static void Import(SqliteJournal.ImportSession session)
 	{
-		lock (_lock)
+		bool Exists(string name)
 		{
-			using var cmd = Command("SELECT request FROM rules WHERE id=$id AND expires>$now", ("$id", key), ("$now", DateTimeOffset.UtcNow.ToString("O")));
-			return cmd.ExecuteScalar() as string;
+			using var query = session.Command("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=$name");
+			query.Parameters.AddWithValue("$name", name);
+			return query.ExecuteScalar() is not null;
+		}
+		static InboxRequest Read(string data) => JsonSerializer.Deserialize<InboxRequest>(data, JsonSerializerOptions.Web)
+			?? throw new InvalidDataException("Invalid authentication journal entry.");
+
+		if (Exists("events"))
+		{
+			using var query = session.Command("SELECT seq,at,data FROM events ORDER BY seq");
+			using var reader = query.ExecuteReader();
+			while (reader.Read())
+				session.AddHistory(new(reader.GetInt64(0), InboxMapping.Archive(Read(reader.GetString(2)), reader.GetDateTimeOffset(1))));
+		}
+		if (Exists("rules"))
+		{
+			using var query = session.Command("""
+				SELECT id,request,expires,(SELECT data FROM events WHERE id=rules.request ORDER BY seq DESC LIMIT 1)
+				FROM rules
+				""");
+			using var reader = query.ExecuteReader();
+			while (reader.Read())
+			{
+				var original = Read(reader.GetString(3));
+				if (reader.GetString(1) != original.Id || !Guid.TryParseExact(original.Id, "N", out var id))
+					throw new InvalidDataException("Invalid authentication rule reference.");
+				// The old expiry was computed at approval, not when the request first arrived.
+				var expires = reader.GetDateTimeOffset(2);
+				var created = expires - InboxMapping.RuleLifetime;
+				session.AddUnboundGrant(new(id, reader.GetString(0), InboxMapping.Archive(original, created).Context!,
+					original.ReviewedBy ?? "local-operator", created, expires));
+			}
+		}
+		if (Exists("approval_mode"))
+		{
+			using var query = session.Command("SELECT at,enabled,reviewer FROM approval_mode ORDER BY seq");
+			using var reader = query.ExecuteReader();
+			while (reader.Read())
+				session.AddMode(reader.GetDateTimeOffset(0), reader.GetInt64(1) == 1, reader.GetString(2));
+		}
+		// Retain the source rows in the same transaction, out of reach of an older binary's approval lookups.
+		foreach (var name in new[] { "events", "rules", "approval_mode" })
+		{
+			if (!Exists(name))
+				continue;
+			using var archive = session.Command($"ALTER TABLE {name} RENAME TO orchestra_019_{name}");
+			archive.ExecuteNonQuery();
 		}
 	}
+
+	// A custom identity or discovery callback may throw an Orchestra-specific failure. Keep the SDK's
+	// request ID and timestamp while the calling operation translates the error, without logging raw exceptions.
+	private sealed class Attempt { public AuditEvent? Failure; }
+	private readonly AsyncLocal<Attempt?> _current = new();
+
+	ValueTask IAuditSink.WriteAsync(AuditEvent entry, CancellationToken token)
+	{
+		if (entry.Context is null)
+			return default; // Mode changes live in the store's separate modes history.
+		if (entry.Stage == AccessStage.Failed && entry.ActivityId is null && _current.Value is { } attempt)
+		{
+			attempt.Failure = entry;
+			if (entry.Error is null)
+				return default; // ObserveAsync supplies the host classification.
+		}
+		return Store.WriteAsync(entry, token);
+	}
+
+	internal async Task<T> ObserveAsync<T>(Func<Task<T>> work, Action<InboxRequest> notify)
+	{
+		var attempt = _current.Value = new Attempt();
+		try
+		{
+			return await work().ConfigureAwait(false);
+		}
+		catch (Exception ex) when (attempt.Failure is { } failed)
+		{
+			var error = AuthFailure.IsIdentityFailure(ex) ? AuthFailure.From(ex) :
+				new AuthFailure(ex is McpAdmissionException ? "DiscoveryFailed" : "ConnectionFailed");
+			if (failed.Error is null)
+			{
+				failed = InboxMapping.HostFailure(failed, error);
+				await Store.WriteAsync(failed).ConfigureAwait(false);
+			}
+			notify(InboxMapping.Audit(failed));
+			throw error;
+		}
+	}
+
+	public void Append(InboxRequest entry) => Store.WriteAsync(InboxMapping.Archive(entry, DateTimeOffset.UtcNow)).GetAwaiter().GetResult();
+
 	public bool Revoke(string id, string actor)
 	{
-		lock (_lock)
-		{
-			using var tx = _db.BeginTransaction();
-			using var cmd = Command("DELETE FROM rules WHERE request=$id", ("$id", id)); cmd.Transaction = tx;
-			if (cmd.ExecuteNonQuery() != 1) return false;
-			using var log = Command("""
-				INSERT INTO events(id,at,data) SELECT id,$at,json_set(data,'$.state','RuleRevoked','$.decision','OperatorRevoked','$.reviewedBy',$actor)
-				FROM events WHERE id=$id ORDER BY seq DESC LIMIT 1
-				""", ("$id", id), ("$actor", actor), ("$at", DateTimeOffset.UtcNow.ToString("O")));
-			log.Transaction = tx; log.ExecuteNonQuery(); tx.Commit(); return true;
-		}
+		var grant = Store.ListAsync().Result.SingleOrDefault(g => g.Context.RequestId.ToString("N") == id);
+		return grant is not null && Store.RevokeWithAudit(grant.Id, actor);
 	}
+
 	public IReadOnlyList<InboxRule> Rules()
 	{
-		lock (_lock)
-		{
-			using var cmd = Command("SELECT request,expires,(SELECT data FROM events WHERE id=rules.request ORDER BY seq DESC LIMIT 1) FROM rules WHERE expires>$now ORDER BY expires DESC", ("$now", DateTimeOffset.UtcNow.ToString("O")));
-			using var reader = cmd.ExecuteReader(); var rows = new List<InboxRule>();
-			while (reader.Read()) rows.Add(new(reader.GetString(0), reader.GetDateTimeOffset(1), JsonSerializer.Deserialize<InboxRequest>(reader.GetString(2), Json)!));
-			return rows;
-		}
+		var now = DateTimeOffset.UtcNow;
+		return Store.ListAsync().Result.Where(g => g.IsActive(now)).OrderByDescending(g => g.ExpiresAt).Select(InboxMapping.Rule).ToArray();
 	}
-	public IReadOnlyList<InboxAudit> History(long before, int limit)
-	{
-		lock (_lock)
-		{
-			using var cmd = Command("SELECT seq,at,data FROM events WHERE seq<$before ORDER BY seq DESC LIMIT $limit",
-				("$before", before), ("$limit", Math.Clamp(limit, 1, 200)));
-			using var reader = cmd.ExecuteReader(); var rows = new List<InboxAudit>();
-			while (reader.Read()) rows.Add(new(reader.GetInt64(0), reader.GetDateTimeOffset(1), JsonSerializer.Deserialize<InboxRequest>(reader.GetString(2), Json)!));
-			return rows;
-		}
-	}
-	public void Dispose() { lock (_lock) { _db.Dispose(); _owner.Dispose(); } }
+
+	public IReadOnlyList<InboxAudit> History(long before, int limit) => Store.ReadAsync(before, limit).Result
+		.Select(row => new InboxAudit(row.Sequence, row.Event.At, InboxMapping.Audit(row.Event))).ToArray();
+
+	public void Dispose() => Store.Dispose();
 }

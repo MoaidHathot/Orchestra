@@ -31,7 +31,7 @@ public partial class McpManager : IWatcherMcpBroker
 		if (!IsRunning || _inbox is null || _globalMcpList.FirstOrDefault(m => m.Name == name) is not RemoteMcp { Auth.ApprovalInbox: true } server)
 			throw new McpAdmissionException($"Watcher '{entry.Name}' requires a running, inbox-enrolled MCP named '{name}'.");
 		var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-		var stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+		var stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime, _admissionsStop.Token);
 		var token = stop.Token;
 		// A library fetch has no immutable fingerprint of its script and imports. As for unversioned
 		// workflows, allow-once and auto-approve are available but no persistent per-script rule.
@@ -42,7 +42,8 @@ public partial class McpManager : IWatcherMcpBroker
 		return new(name!, new Uri($"http://127.0.0.1:{_proxyPort}{WatcherCallPath}"), key, () =>
 		{
 			_watcherPolls.TryRemove(key, out _);
-			stop.Cancel(); stop.Dispose();
+			try { stop.Cancel(); }
+			finally { stop.Dispose(); }
 		});
 	}
 
@@ -76,13 +77,13 @@ public partial class McpManager : IWatcherMcpBroker
 		{
 			token.ThrowIfCancellationRequested();
 			var access = await poll.Admission.Value.WaitAsync(token);
-			if (!_inbox!.IsValid(access, poll.Server)) throw new AuthFailure("AdmissionChanged");
+			if (!await _inbox!.IsValidAsync(access, poll.Server)) throw new AuthFailure("AdmissionChanged");
 			using var scope = _inbox.Enter(access);
 			using var tool = _inbox.EnterTool(request.Name);
 			var proxy = TryGetPerServerProxyRegistrar()!.GetProxy(poll.Server.Name);
 			result = await proxy.CallToolAsync(new() { Name = request.Name, Arguments = request.Arguments }, token);
 			token.ThrowIfCancellationRequested();
-			if (!_inbox.IsValid(access, poll.Server)) throw new AuthFailure("AdmissionChanged");
+			if (!await _inbox.IsValidAsync(access, poll.Server)) throw new AuthFailure("AdmissionChanged");
 		}
 		catch (McpAdmissionException) { http.Response.StatusCode = StatusCodes.Status403Forbidden; return; }
 		catch (OperationCanceledException) { http.Response.StatusCode = StatusCodes.Status408RequestTimeout; return; }

@@ -2,6 +2,7 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+    <Mofta7Version>0.2.0</Mofta7Version>
   </PropertyGroup>
   <!-- Shared dependency versions -->
   <ItemGroup>
@@ -10,9 +11,9 @@
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.9" />
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.9" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.9" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.10" />
     <PackageVersion Include="Microsoft.Extensions.Http" Version="10.0.9" />
-    <PackageVersion Include="Microsoft.Extensions.Options" Version="10.0.9" />
+    <PackageVersion Include="Microsoft.Extensions.Options" Version="10.0.10" />
     <!-- Transitive-pin System.Security.Cryptography.Xml to a patched release.
          Microsoft.NET.Test.Sdk 17.12.0 drags in the 9.0.x line, which is affected by five
          high-severity advisories (GHSA-23rf-6693-g89p, GHSA-8q5v-6pqq-x66h,
@@ -30,6 +31,14 @@
     <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.15.2" />
     <!-- LLM / MCP -->
     <PackageVersion Include="Azure.Identity" Version="1.21.0" />
+    <!-- McpProxy.Sdk's transitive 3.12.0 is affected by GHSA-699m-v2jh-245p. -->
+    <PackageVersion Include="Microsoft.Identity.Web" Version="3.16.0" />
+    <PackageVersion Include="Mofta7.Core" Version="$(Mofta7Version)" />
+    <PackageVersion Include="Mofta7.Entra" Version="$(Mofta7Version)" />
+    <PackageVersion Include="Mofta7.Policies" Version="$(Mofta7Version)" />
+    <PackageVersion Include="Mofta7.Coordination" Version="$(Mofta7Version)" />
+    <PackageVersion Include="Mofta7.Inbox" Version="$(Mofta7Version)" />
+    <PackageVersion Include="Mofta7.Sqlite" Version="$(Mofta7Version)" />
     <PackageVersion Include="Microsoft.Copilot.SDK" Version="2.0.4" />
     <PackageVersion Include="McpProxy.Sdk" Version="1.22.0" />
     <PackageVersion Include="ModelContextProtocol" Version="1.3.0" />
@@ -45,7 +54,7 @@
          10.0.10 pulled SQLitePCLRaw.bundle_e_sqlite3 2.1.11, whose native
          SQLitePCLRaw.lib.e_sqlite3 2.1.11 carries a high-severity advisory
          (GHSA-2m69-gcr7-jv3q); 10.0.11 moves the whole SQLitePCLRaw graph to 2.1.12+. -->
-    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.11" />
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <!-- Scheduling -->
     <PackageVersion Include="Cronos" Version="0.8.4" />
     <!-- UI -->

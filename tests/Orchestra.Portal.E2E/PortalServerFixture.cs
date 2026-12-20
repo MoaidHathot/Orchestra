@@ -1,7 +1,4 @@
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
-using Microsoft.Playwright;
 using Xunit;
 
 namespace Orchestra.Portal.E2E;
@@ -36,22 +33,20 @@ public class PortalServerFixture : IAsyncLifetime
 
 	public async Task InitializeAsync()
 	{
-		// Always start our own isolated server on a dynamic port.
-		// Never reuse an existing server — that would pollute the user's real data directory.
-		var port = GetAvailablePort();
-		BaseUrl = $"http://localhost:{port}";
+		// Let Kestrel claim an ephemeral port and get the actual address from this profile's pipe.
+		// Probing a port and releasing it before launch could mistake a parallel fixture for our own.
+		var profile = new PortalProfile(Path.Combine(_testDataPath, "orchestra.json"));
 
 		var projectPath = FindProjectPath();
 		Console.WriteLine($"Starting Portal server from: {projectPath}");
 		Console.WriteLine($"Using isolated test data path: {_testDataPath}");
-		Console.WriteLine($"Using dynamic port: {port}");
 
 		_serverProcess = new Process
 		{
 			StartInfo = new ProcessStartInfo
 			{
 				FileName = "dotnet",
-				Arguments = $"run --project \"{projectPath}\" --no-launch-profile --no-build -- --urls {BaseUrl}",
+				Arguments = $"run --project \"{projectPath}\" --no-launch-profile --no-build -- --urls http://127.0.0.1:0",
 				UseShellExecute = false,
 				RedirectStandardOutput = true,
 				RedirectStandardError = true,
@@ -62,7 +57,8 @@ public class PortalServerFixture : IAsyncLifetime
 
 		// Set environment variable for test data isolation
 		_serverProcess.StartInfo.EnvironmentVariables["ORCHESTRA_PORTAL_DATA_PATH"] = _testDataPath;
-		_serverProcess.StartInfo.EnvironmentVariables["ORCHESTRA_CONFIG_PATH"] = Path.Combine(_testDataPath, "orchestra.json");
+		_serverProcess.StartInfo.EnvironmentVariables["ORCHESTRA_CONFIG_PATH"] = profile.ConfigPath;
+		_serverProcess.StartInfo.EnvironmentVariables["DOTNET_ENVIRONMENT"] = "Production";
 		_serverProcess.StartInfo.EnvironmentVariables.Remove("ORCHESTRA_ORCHESTRATIONS_PATH");
 
 		_serverProcess.OutputDataReceived += (_, e) =>
@@ -109,6 +105,8 @@ public class PortalServerFixture : IAsyncLifetime
 				return;
 			}
 
+			if (await profile.ContactAsync(false, CancellationToken.None) is not { State: "ready", Url: { } url }) continue;
+			BaseUrl = url;
 			if (await CheckServerRunning())
 			{
 				IsRunning = true;
@@ -126,7 +124,7 @@ public class PortalServerFixture : IAsyncLifetime
 		try
 		{
 			using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
-			var response = await httpClient.GetAsync($"{BaseUrl}/api/orchestrations");
+			using var response = await httpClient.GetAsync($"{BaseUrl}/api/orchestrations");
 			return response.IsSuccessStatusCode;
 		}
 		catch
@@ -135,14 +133,15 @@ public class PortalServerFixture : IAsyncLifetime
 		}
 	}
 
-	public Task DisposeAsync()
+	public async Task DisposeAsync()
 	{
 		// Stop the server (we always own it)
-		if (_serverProcess != null && !_serverProcess.HasExited)
+		if (_serverProcess != null)
 		{
 			try
 			{
-				_serverProcess.Kill(entireProcessTree: true);
+				if (!_serverProcess.HasExited) _serverProcess.Kill(entireProcessTree: true);
+				await _serverProcess.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
 				Console.WriteLine("Server process stopped");
 			}
 			catch (Exception ex)
@@ -157,9 +156,7 @@ public class PortalServerFixture : IAsyncLifetime
 		{
 			try
 			{
-				// Give the server a moment to release file handles
-				Thread.Sleep(500);
-				Directory.Delete(_testDataPath, recursive: true);
+				await OnboardingUiTests.DeleteDirectoryAsync(_testDataPath);
 				Console.WriteLine($"Cleaned up test data directory: {_testDataPath}");
 			}
 			catch (Exception ex)
@@ -168,20 +165,6 @@ public class PortalServerFixture : IAsyncLifetime
 				// Don't fail the test for cleanup issues
 			}
 		}
-
-		return Task.CompletedTask;
-	}
-
-	/// <summary>
-	/// Gets an available TCP port by binding to port 0 and reading the assigned port.
-	/// </summary>
-	private static int GetAvailablePort()
-	{
-		using var listener = new TcpListener(IPAddress.Loopback, 0);
-		listener.Start();
-		var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-		listener.Stop();
-		return port;
 	}
 
 	private static string FindProjectPath()

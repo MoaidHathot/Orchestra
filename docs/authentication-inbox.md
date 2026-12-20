@@ -22,6 +22,26 @@ rules still apply. Activity identifies automatic decisions as **Auto-approved**.
 If Microsoft needs you to choose an account, give consent, or complete MFA, the request still
 waits for **Sign in** in the inbox. That button opens Microsoft's own sign-in page.
 
+## Upgrading from 0.19.x
+
+Orchestra 0.20 uses [Mofta7](https://github.com/MoaidHathot/Mofta7) for credential acquisition,
+approval, shared sign-in and durable storage. Keep the same OS user, workspace `dataPath` and
+MCP configuration. The CLI and host use the existing `Orchestra-MCP-…` account records and
+protected Azure.Identity cache. There is no token export or cache conversion.
+
+1. Stop the old host and back up `dataPath/authentication-inbox` before upgrading.
+2. Start the new host. First inbox use upgrades `audit.db` in a transaction. History keeps its
+   sequence numbers, auto-approval retains its last setting, and abandoned requests become
+   **Interrupted**. Desktop alert preferences are kept beside the journal.
+3. Review **Saved rules**. Existing rules keep their IDs and original expiry. They remain
+   visible and revocable but can authorize a new request only after its **full** old fingerprint
+   matches, including the selected account ID and original connection settings. A display name
+   alone never selects a rule. Runs and triggers remain separate in Activity.
+
+The upgrade archives the old tables inside the database. Use one host version per data directory.
+To roll back, stop the host and restore the matching pre-upgrade backup; recheck approval mode
+and any revocations made since the backup before running workflows.
+
 ## Pilot one step
 
 1. Open **Dashboard → Authentication inbox**. With `orchestra open`, `orchestra open --browser`,

@@ -1,4 +1,3 @@
-using System.Net;
 using System.Net.Sockets;
 using McpProxy.Abstractions;
 using McpProxy.Sdk.Configuration;
@@ -99,7 +98,7 @@ public partial class McpManager : IMcpResolver, IMcpStepAdmission, IAsyncDisposa
 	/// <summary>
 	/// Gets whether the proxy is running and managing global MCPs.
 	/// </summary>
-	public bool IsRunning => _proxyApp is not null;
+	public bool IsRunning => _proxyApp is not null && _proxyPort != 0;
 
 	/// <summary>
 	/// Initializes the MCP proxy with the given global MCPs from orchestra.mcp.json.
@@ -127,17 +126,13 @@ public partial class McpManager : IMcpResolver, IMcpStepAdmission, IAsyncDisposa
 			_globalMcpList.Add(mcp);
 		}
 
-		// Find an available port
-		_proxyPort = GetAvailablePort();
-
-		// Build the per-server proxy base URL
-		_proxyBaseUrl = $"http://localhost:{_proxyPort}/mcp";
-
 		// Start the in-process proxy
 		try
 		{
 			await StartProxyAsync(globalMcps, cancellationToken);
 			cancellationToken.ThrowIfCancellationRequested();
+			// Resolve-only implementations can override startup without a listening transport.
+			_proxyBaseUrl ??= "http://localhost:0/mcp";
 		}
 		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
 		{
@@ -881,10 +876,9 @@ public partial class McpManager : IMcpResolver, IMcpStepAdmission, IAsyncDisposa
 		// Suppress Kestrel and hosting logs for the internal proxy
 		builder.Logging.SetMinimumLevel(LogLevel.Warning);
 
-		// Bind ONLY to our chosen port. UseUrls() replaces any addresses inherited
-		// from the parent process (ASPNETCORE_URLS env var, launchSettings.json, etc.)
-		// so Kestrel won't warn about "Overriding address(es)".
-		builder.WebHost.UseUrls($"http://127.0.0.1:{_proxyPort}");
+		// Request an ephemeral loopback port at bind time. An earlier probe would leave the port
+		// unreserved throughout backend discovery and allow another listener to take it.
+		builder.WebHost.UseUrls("http://127.0.0.1:0");
 
 		// Configure the MCP proxy with per-server routing.
 		// Each global MCP gets its own isolated route: /mcp/{serverName}.
@@ -987,7 +981,8 @@ public partial class McpManager : IMcpResolver, IMcpStepAdmission, IAsyncDisposa
 
 		// Start the host (non-blocking)
 		await _proxyApp.StartAsync(cancellationToken);
-
+		_proxyPort = new Uri(_proxyApp.Urls.Single()).Port;
+		_proxyBaseUrl = $"http://localhost:{_proxyPort}/mcp";
 		LogProxyReady(_proxyPort);
 	}
 
@@ -1058,22 +1053,13 @@ public partial class McpManager : IMcpResolver, IMcpStepAdmission, IAsyncDisposa
 		}
 	}
 
-	private static int GetAvailablePort()
-	{
-		using var listener = new TcpListener(IPAddress.Loopback, 0);
-		listener.Start();
-		var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-		listener.Stop();
-		return port;
-	}
-
 	public async Task StopAsync(CancellationToken cancellationToken = default)
 	{
 		if (_stopped)
 			return;
 
 		_stopped = true;
-
+		await _admissionsStop.CancelAsync();
 		await StopProxyAsync(cancellationToken);
 		LogProxyStopped();
 	}
@@ -1112,6 +1098,7 @@ public partial class McpManager : IMcpResolver, IMcpStepAdmission, IAsyncDisposa
 	public async ValueTask DisposeAsync()
 	{
 		await StopAsync();
+		_admissionsStop.Dispose();
 	}
 
 	#region Source-Generated Logging

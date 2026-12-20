@@ -44,6 +44,7 @@ internal sealed partial class InboxNotifications : BackgroundService
 				{ LogDeliveryFailed(_logger, alert.RequestId); }
 			}
 		}
+		catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
 		finally { _inbox.Notification -= Enqueue; }
 	}
 	[LoggerMessage(6901, LogLevel.Warning, "Invalid authentication inbox webhook; configure an absolute HTTPS destination.")]

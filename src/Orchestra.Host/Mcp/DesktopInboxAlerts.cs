@@ -90,6 +90,7 @@ internal sealed partial class DesktopInboxAlerts(AuthenticationInbox inbox, Orch
 	protected override async Task ExecuteAsync(CancellationToken stoppingToken)
 	{
 		try { await foreach (var item in _queue.Reader.ReadAllAsync(stoppingToken)) await DeliverAsync(item.Revision, item.Kind, stoppingToken); }
+		catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
 		finally { inbox.Notification -= Enqueue; }
 	}
 	[LoggerMessage(6903, LogLevel.Warning, "Authentication inbox desktop notification: {Reason}. The inbox retains the request.")]

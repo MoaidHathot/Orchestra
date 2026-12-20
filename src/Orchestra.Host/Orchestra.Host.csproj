@@ -19,6 +19,12 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Azure.Identity" />
+    <PackageReference Include="Mofta7.Core" />
+    <PackageReference Include="Mofta7.Entra" />
+    <PackageReference Include="Mofta7.Policies" />
+    <PackageReference Include="Mofta7.Coordination" />
+    <PackageReference Include="Mofta7.Inbox" />
+    <PackageReference Include="Mofta7.Sqlite" />
   </ItemGroup>
 
   <ItemGroup>
