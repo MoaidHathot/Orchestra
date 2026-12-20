@@ -2,7 +2,7 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
-    <Mofta7Version>0.2.0</Mofta7Version>
+    <Mofta7Version>0.3.0</Mofta7Version>
   </PropertyGroup>
   <!-- Shared dependency versions -->
   <ItemGroup>
@@ -33,11 +33,8 @@
     <PackageVersion Include="Azure.Identity" Version="1.21.0" />
     <!-- McpProxy.Sdk's transitive 3.12.0 is affected by GHSA-699m-v2jh-245p. -->
     <PackageVersion Include="Microsoft.Identity.Web" Version="3.16.0" />
-    <PackageVersion Include="Mofta7.Core" Version="$(Mofta7Version)" />
+    <PackageVersion Include="Mofta7" Version="$(Mofta7Version)" />
     <PackageVersion Include="Mofta7.Entra" Version="$(Mofta7Version)" />
-    <PackageVersion Include="Mofta7.Policies" Version="$(Mofta7Version)" />
-    <PackageVersion Include="Mofta7.Coordination" Version="$(Mofta7Version)" />
-    <PackageVersion Include="Mofta7.Inbox" Version="$(Mofta7Version)" />
     <PackageVersion Include="Mofta7.Sqlite" Version="$(Mofta7Version)" />
     <PackageVersion Include="Microsoft.Copilot.SDK" Version="2.0.4" />
     <PackageVersion Include="McpProxy.Sdk" Version="1.22.0" />

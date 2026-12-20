@@ -1,8 +1,11 @@
 # Managed MCP authentication: evidence and implementation checkpoints
 
-## Mofta7 integration (0.20.0)
+## Mofta7 integration (Orchestra 0.20)
 
-The host references the published Core, Entra, Policies, Coordination, Inbox and Sqlite packages.
+The host references `Mofta7`, `Mofta7.Entra` and `Mofta7.Sqlite` from the 0.3 SDK. Core is
+transitive. Policies, coordination and inbox keep their namespaces in the primary assembly.
+The package smoke test verifies exactly those four SDK assemblies, versions and binary hashes.
+Orchestra 0.20.0 used six Mofta7 0.2 assemblies with the same credential and journal formats.
 Orchestra keeps operator authentication, workflow-specific scope mapping, notifications, tool
 discovery and the shared `McpProxy.Sdk` transport. This avoids moving the proxy's MCP 1.3.0
 protocol dependencies to the version used by the optional `Mofta7.Mcp` client.

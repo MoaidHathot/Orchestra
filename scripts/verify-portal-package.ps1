@@ -132,9 +132,11 @@ try {
   # that has never restored the host's NuGet packages. Keep the existing MCP transport.
   $sdkVersion = ([xml](Get-Content -Raw (Join-Path $repo 'Directory.Packages.props'))).Project.PropertyGroup.Mofta7Version
   $manifest = Get-Content -Raw (Join-Path $payload 'Orchestra.Cli.deps.json') | ConvertFrom-Json -AsHashtable
-  $sdk = @('Core', 'Entra', 'Policies', 'Coordination', 'Inbox', 'Sqlite') | ForEach-Object { "Mofta7.$_" }
+  $sdk = @('Mofta7', 'Mofta7.Core', 'Mofta7.Entra', 'Mofta7.Sqlite')
   $resolved = @($manifest.libraries.Keys | Where-Object { $_ -like 'Mofta7*' })
   if ($resolved.Count -ne $sdk.Count) { throw "Unexpected authentication dependencies: $resolved" }
+  $assemblies = @(Get-ChildItem -LiteralPath $payload -File -Filter 'Mofta7*.dll' | ForEach-Object BaseName)
+  if (Compare-Object $sdk $assemblies -CaseSensitive) { throw "Unexpected authentication assemblies: $assemblies" }
   foreach ($id in $sdk) {
     if ("$id/$sdkVersion" -cnotin $resolved) { throw "Missing $id $sdkVersion in the installed tool manifest." }
     $shipped = (Get-FileHash -LiteralPath (Join-Path $payload "$id.dll")).Hash
